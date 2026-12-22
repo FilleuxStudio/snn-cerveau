@@ -1,0 +1,14 @@
+[package]
+name = "snn-cerveau"
+version = "0.2.0"
+edition = "2021"
+description = "Un petit cerveau à impulsions (SNN) qui apprend en continu, sans dépendance"
+
+[dependencies]
+# Aucune : tout est écrit à la main.
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

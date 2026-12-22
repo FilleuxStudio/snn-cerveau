@@ -1,0 +1,3 @@
+# Compile pour le processeur exact de la machine (Apple M4 : NEON, etc.)
+[build]
+rustflags = ["-C", "target-cpu=native"]
