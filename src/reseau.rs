@@ -31,7 +31,6 @@ const FUITE_LENTE: f32 = 0.95;
 const ECHELLE_LENTE: f32 = 0.25;
 const POIDS_EXC: f32 = 0.16;
 const POIDS_INH: f32 = -0.64;
-pub const TAUX_CIBLE: f32 = 0.04;
 
 pub struct Tissu {
     pub p: Params,

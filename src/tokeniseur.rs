@@ -80,9 +80,9 @@ pub fn percevoir(mot: &str) -> Option<String> {
     if s.is_empty() { None } else { Some(s) }
 }
 
-/// Mots perçus d'une question.
+/// Mots perçus d'une question (« vas-tu » → « vas », « tu »).
 pub fn percevoir_phrase(texte: &str) -> Vec<String> {
-    decouper(texte).iter().filter_map(|m| percevoir(m)).collect()
+    decouper(texte).iter().flat_map(|m| m.split('-').map(String::from).collect::<Vec<_>>()).filter_map(|m| percevoir(&m)).collect()
 }
 
 #[cfg(test)]
@@ -99,5 +99,6 @@ mod tests {
         let v2: Vec<&str> = m2.iter().map(|s| s.as_str()).collect();
         assert_eq!(recoller(&v2), t2);
         assert_eq!(percevoir_phrase("Qui a ÉCRIT « Les Misérables » ?"), vec!["qui", "a", "ecrit", "les", "miserables"]);
+        assert_eq!(percevoir_phrase("Comment vas-tu ?"), vec!["comment", "vas", "tu"]);
     }
 }

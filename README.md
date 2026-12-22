@@ -1,8 +1,8 @@
 # 🧠 snn-cerveau v3 — « Leffy »
 
 Un cerveau artificiel **à impulsions** (SNN) écrit en Rust **sans aucune dépendance** :
-**200 000 neurones, 200 millions de synapses**, environ **3 000 faits** (culture générale +
-Wikidata), un persona (Leffy), un **banc d'essai** complet, et un budget mémoire de **4 Go**.
+**250 000 neurones, 300 millions de synapses**, environ **3 000 faits** (culture générale +
+Wikidata), un persona (Leffy), un **banc d'essai** complet, et un budget mémoire de **5 Go**.
 
 Il retient une nouveauté en **un seul exemple**, la consolide **en dormant**, **n'oublie pas**
 l'ancien savoir, et **dit quand il ne sait pas**.
@@ -34,10 +34,11 @@ snn > Je m'appelle Leffy.
 | Option | Rôle | Défaut |
 |---|---|---|
 | `--reinit` | repartir d'un cerveau neuf | — |
-| `--neurones N` | taille du tissu | 200 000 |
-| `--synapses K` | synapses par neurone | 1 000 |
-| `--lecture N` | neurones de projection lus par le cortex | 24 000 |
-| `--ram GO` | budget mémoire (alerte si dépassé) | 4 |
+| `--neurones N` | taille du tissu | 250 000 |
+| `--synapses K` | synapses par neurone | 1 200 |
+| `--lecture N` | neurones de projection lus par le cortex | 32 000 |
+| `--activite PCT` | activité cible de l'homéostasie (ex. `--activite 6`) | 4 % |
+| `--ram GO` | budget mémoire (alerte si dépassé) | 5 |
 | `--epoques N` | époques de sommeil à la naissance | 8 |
 | `--threads N` | cœurs utilisés | tous |
 | `--eval` | restitution de tous les souvenirs | — |
@@ -45,14 +46,20 @@ snn > Je m'appelle Leffy.
 
 `SNN_DEBUG=1 cargo run --release` affiche le souvenir le plus proche de chaque question.
 
-### Où va la mémoire ? (budget 4 Go)
+### Où va la mémoire ? (budget 5 Go)
 
 | Poste | Formule | Valeur par défaut |
 |---|---|---|
-| Synapses | n × K × 5 octets (cible u32 + poids u8) | 200 M → **1,0 Go** |
-| Cortex | (3 × lecture + 1) × vocabulaire × 4 octets | ≈ 74 Mo par tranche de 256 mots → ~1,3 Go pour 4 500 mots |
-| Cache du sommeil | jetons × (3k + 1) × 8 octets | ≈ 0,2 Go |
-| **Total** | | **≈ 2,6 Go** (place pour ~15 000 mots en plus) |
+| Synapses | n × K × 5 octets (cible u32 + poids u8) | 300 M → **1,5 Go** |
+| Cortex | (3 × lecture + 1) × vocabulaire × 4 octets | ≈ 98 Mo par tranche de 256 mots → ~1,8 Go pour 4 500 mots |
+| Cache du sommeil | jetons × (3k + 1) × 8 octets | ≈ 0,3 Go |
+| **Total** | | **≈ 3,6 Go** (place pour ~3 500 mots en plus) |
+
+**Activité 4 % ou 6 % ?** Testé sur un petit cerveau (20 k neurones) : l'homéostasie converge
+(3,9 % et 5,9 %), et la mémorisation, la généralisation et l'abstention sont **identiques**. Seul le
+coût change : à 6 %, la simulation est environ 1,6 fois plus lente et consomme 1,5 fois plus
+d'énergie. C'est cohérent avec le diagnostic du banc d'essai : la généralisation ne dépend pas du tissu
+à impulsions.
 
 `/stats` affiche la mémoire estimée et la place restante pour de nouveaux mots.
 **Ce qui limite la croissance, c'est le vocabulaire, pas le nombre de neurones** : chaque mot
@@ -74,7 +81,10 @@ simples en anglais et traduit des mots courants.
 **Honnêteté** : si on lui demande s'il est humain ou une IA, il répond qu'il est un personnage joué
 par un réseau de neurones à impulsions.
 
-Pour modifier le persona : `outils/generer_donnees.py` (section PERSONA), puis
+**Changer le nom** : modifiez la ligne `NOM = "Leffy"` en haut de `outils/generer_donnees.py`
+(par exemple `NOM = "Infinitas"`), puis `python3 outils/generer_donnees.py` et `cargo run --release -- --reinit`.
+
+Pour modifier le reste du persona : `outils/generer_donnees.py` (section PERSONA), puis
 `python3 outils/generer_donnees.py` et `cargo run --release -- --reinit`.
 
 ---
@@ -120,6 +130,7 @@ en cours de discussion. L'ancien format texte `question = réponse` reste accept
 |---|---|
 | texte libre | poser une question |
 | `/apprendre Q = R` | apprendre une nouvelle réponse (un seul exemple) |
+| `/sens mot = expression` | expliquer un mot inconnu par une expression connue (ex. `/sens ok = d'accord`, `/sens slt = salut`) |
 | `/corriger R` · `/bien` | corriger / renforcer la dernière réponse |
 | `/dormir` | consolider la mémoire |
 | `/lire fichier.jsonl` | apprendre un fichier |
@@ -146,9 +157,35 @@ question) et `bench/resume.json`. Le banc ne modifie pas `cerveau.snn`.
 **Une réponse est juste** si elle est identique à la référence une fois la casse, les accents et la
 ponctuation ignorés (exact match). Le F1 au niveau des mots mesure la proximité partielle.
 
-### Résultats mesurés
+### Résultats mesurés (machine de test, 2 cœurs, 30 k neurones / 15 M synapses, 3 031 faits)
 
-Voir la section « Résultats » en fin de document.
+Naissance en 28 min (3 031/3 031 souvenirs consolidés), fichier `cerveau.snn` de 634 Mo.
+
+| Jeu | N | Exactitude | Macro | Couverture | Précision quand il répond |
+|---|---|---|---|---|---|
+| Mémorisation | 400 | **100 %** | 100 % | 100 % | 100 % |
+| Généralisation (variantes jamais vues) | 400 | **61 %** | 47,7 % | 72 % | 84,7 % |
+| Hors-connaissance + pièges (doit s'abstenir) | 121 | **57 %** d'abstentions | 77,8 % | — | 43 % de réponses inventées |
+
+| Apprentissage continu (20 faits nouveaux) | |
+|---|---|
+| Rappel après **un seul exemple** | **100 %** |
+| Rappel après sommeil | **100 %** |
+| Oubli de l'ancien savoir | **0 point** |
+
+Efficacité : 147 ms par réponse sur un cœur, 4 % de neurones actifs par pas, énergie théorique
+89 fois inférieure à un calcul dense équivalent.
+
+**Lecture critique, par source de réponse** (colonne `source` de `details.csv`) :
+- les 400 réponses de mémorisation viennent **toutes du cortex**, c'est-à-dire du chemin à impulsions ;
+- en généralisation, **toutes les bonnes réponses (244) viennent de l'hippocampe** ; le cortex n'a
+  répondu avec assurance à **aucune** variante ;
+- les 43 % de réponses inventées hors-connaissance sont **toutes** des faux rappels de l'hippocampe,
+  surtout sur les questions modèles (« En quelle année est né X ? » rappelle le souvenir d'un autre lauréat).
+
+Autrement dit : **le réseau à impulsions mémorise parfaitement mais ne généralise pas** ; la tolérance aux
+reformulations vient de la mémoire associative. Piste d'amélioration immédiate : exiger que les mots rares
+(noms propres) de la question correspondent tous avant d'accepter un rappel.
 
 ---
 
@@ -175,9 +212,25 @@ TISSU À IMPULSIONS ──► population de projection ──► codes k-WTA ─
   entorhinal), avec habituation : les mots fréquents pèsent moins.
 - **Sommeil** : états du tissu mis en cache, rejeu entrelacé (anti-oubli), autoévaluation, rejeu
   priorisé des souvenirs fragiles, sieste automatique après 5 nouveautés.
-- **Métacognition** : signal de nouveauté (mot inconnu), confiance minimale, garde-fou anti-boucle.
+- **Métacognition** : signal de nouveauté *doux* (un mot inconnu empêche la réponse par cœur du cortex,
+  mais l'hippocampe peut encore reconnaître la question : il affiche alors « j'ai compris … »),
+  confiance minimale, garde-fou anti-boucle.
 
-## 7. Limites (honnêtement)
+## 7. Ce qui est vraiment « à impulsions », et ce qui ne l'est pas
+
+| Composant | Nature |
+|---|---|
+| Tissu (200 k neurones LIF, synapses, homéostasie) | **SNN réel** : simulation pas à pas, propagation par événements |
+| Codes k-WTA lus par le cortex | dérivés des **traces d'impulsions** |
+| Cortex de lecture | neurones **non impulsionnels** (sortie softmax en flottants), règle locale ; c'est la lecture classique d'une *liquid state machine* |
+| Hippocampe | **pas simulé en neurones** : produit scalaire des motifs d'entrée, calculé dans l'espace des mots avec un index inversé (mathématiquement presque équivalent, mais symbolique) ; quand il répond, il **restitue la réponse stockée** |
+| Perception (accents, casse), signal de nouveauté, garde-fou anti-boucle, seuils de décision | **règles symboliques** |
+| Cache des états pendant le sommeil | raccourci de calcul, exact car le tissu est fixe |
+
+Aucun modèle pré-entraîné, aucun LLM caché, aucun appel réseau : tout ce qu'il sait vient des fiches
+de `donnees/`, apprises à sa naissance.
+
+## 8. Limites (honnêtement)
 
 - Ce n'est **pas** un modèle de langage : il restitue et reconnaît ses connaissances, même mal
   formulées, mais il ne compose pas de réponse nouvelle par raisonnement. Le score de **généralisation**
@@ -186,13 +239,14 @@ TISSU À IMPULSIONS ──► population de projection ──► codes k-WTA ─
 - Il ne lit pas de texte libre : il lui faut des fiches question / réponse.
 - L'énergie « SNN » est **théorique** : sur CPU, le gain réel est faible ; il faudrait une puce neuromorphique.
 
-## 8. Pistes de recherche
+## 9. Pistes de recherche
 
-1. Tissu plastique (STDP, e-prop) avec recalcul du cache à chaque sommeil.
-2. Couche cachée à règle locale, ou gradients de substitution, pour la généralisation compositionnelle.
-3. Conversion d'un petit LLM en SNN (à la SpikingBrain), puis greffe de l'hippocampe et du sommeil.
-4. Extraction de faits depuis du texte (Wikipédia) pour une vraie auto-alimentation.
-5. Noyaux Metal pour le cortex sur le GPU du M4.
+1. Hippocampe en vrais neurones à impulsions (réseau attracteur type Hopfield), et rappel plus strict sur les mots rares.
+2. Tissu plastique (STDP, e-prop) avec recalcul du cache à chaque sommeil.
+3. Couche cachée à règle locale, ou gradients de substitution, pour la généralisation compositionnelle.
+4. Conversion d'un petit LLM en SNN (à la SpikingBrain), puis greffe de l'hippocampe et du sommeil.
+5. Extraction de faits depuis du texte (Wikipédia) pour une vraie auto-alimentation.
+6. Noyaux Metal pour le cortex sur le GPU du M4.
 
 ## Références
 

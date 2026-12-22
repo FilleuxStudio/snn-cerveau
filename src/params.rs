@@ -14,17 +14,20 @@ pub struct Params {
     pub graine: u64,
     /// Budget mémoire en Go (alerte si dépassé).
     pub ram_max_go: f32,
+    /// Activité cible de l'homéostasie (fraction de neurones actifs par pas).
+    pub activite: f32,
 }
 
 impl Default for Params {
     fn default() -> Self {
         Params {
-            n: 200_000,
-            k_sortie: 1_000,
-            n_lecture: 24_000,
+            n: 250_000,
+            k_sortie: 1_200,
+            n_lecture: 32_000,
             threads: std::thread::available_parallelism().map(|x| x.get()).unwrap_or(4),
             graine: 42,
-            ram_max_go: 4.0,
+            ram_max_go: 5.0,
+            activite: 0.04,
         }
     }
 }

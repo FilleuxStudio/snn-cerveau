@@ -8,7 +8,7 @@ use std::thread;
 use crate::cortex::{Cortex, B};
 use crate::hippocampe::{Code, Hippocampe};
 use crate::params::Params;
-use crate::reseau::{Etat, Tissu, TAUX_CIBLE};
+use crate::reseau::{Etat, Tissu};
 use crate::rng::Rng;
 use crate::sauvegarde::{Ecrivain, Lecteur};
 use crate::tokeniseur::{decouper, percevoir_phrase, recoller};
@@ -65,6 +65,8 @@ pub struct Cerveau {
     caches: Vec<Option<Sequence>>,
     pub activite: f32,
     alerte_ram: bool,
+    /// Lexique appris par /sens : mot perçu → expression équivalente.
+    pub synonymes: HashMap<String, String>,
 }
 
 // ---------- Fonctions « pures » (partageables entre threads) ----------
@@ -158,7 +160,10 @@ fn repondre_pur(
     let plus_proche = brut.map(|(k, s)| (h.episodes[k].question.clone(), s));
     let rappel = brut.filter(|&(_, s)| s >= SEUIL_RAPPEL);
     let mut rappele = None;
-    let (texte, mut source, confiance, souvenir) = if conf >= SEUIL_CONFIANCE && !ids.is_empty() {
+    // Nouveauté douce : un mot inconnu interdit la réponse « par cœur » du
+    // cortex, mais l'hippocampe peut encore reconnaître la question (les mots
+    // inconnus y pèsent comme des mots rares et font baisser la similarité).
+    let (texte, source, confiance, souvenir) = if conf >= SEUIL_CONFIANCE && !ids.is_empty() && inconnus.is_empty() {
         (texte_de(mots, &ids), Source::Cortex, conf, None)
     } else if let Some((k, s)) = rappel {
         rappele = Some(k);
@@ -166,10 +171,6 @@ fn repondre_pur(
     } else {
         (texte_de(mots, &ids), Source::Incertain, conf, None)
     };
-    if !inconnus.is_empty() {
-        source = Source::Incertain;
-        rappele = None;
-    }
     let rep = Reponse {
         texte,
         source,
@@ -214,6 +215,7 @@ impl Cerveau {
             caches: Vec::new(),
             activite: 0.0,
             alerte_ram: false,
+            synonymes: HashMap::new(),
         };
         c.id("<rep>");
         c.id("<fin>");
@@ -281,11 +283,12 @@ impl Cerveau {
                 let taux = res.iter().map(|r| r.0[i]).sum::<f32>() / pas as f32;
                 moyenne += taux;
                 let s = &mut self.tissu.seuil_base[i];
-                *s = (*s + 2.0 * (taux - TAUX_CIBLE)).clamp(0.2, 4.0);
+                let cible = self.p.activite;
+                *s = (*s + 2.0 * (taux - cible) * (0.04 / cible)).clamp(0.2, 4.0);
             }
             self.activite = moyenne / n as f32;
             if verbeux && (tour % 10 == 0 || tour + 1 == tours) {
-                println!("   🌱 maturation {}/{} : activité {:.1} % (cible {:.0} %)", tour + 1, tours, self.activite * 100.0, TAUX_CIBLE * 100.0);
+                println!("   🌱 maturation {}/{} : activité {:.1} % (cible {:.1} %)", tour + 1, tours, self.activite * 100.0, self.p.activite * 100.0);
             }
         }
     }
@@ -447,7 +450,35 @@ impl Cerveau {
         (ok, n)
     }
 
+    /// Remplace les mots expliqués par /sens.
+    pub fn traduire(&self, question: &str) -> String {
+        if self.synonymes.is_empty() {
+            return question.to_string();
+        }
+        crate::tokeniseur::decouper(question)
+            .iter()
+            .map(|m| percevoir_phrase(m).first().and_then(|p| self.synonymes.get(p)).cloned().unwrap_or_else(|| m.clone()))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// Apprend qu'un mot veut dire la même chose qu'une expression connue.
+    pub fn apprendre_sens(&mut self, mot: &str, sens: &str) -> Result<(), String> {
+        let m = percevoir_phrase(mot);
+        if m.len() != 1 {
+            return Err("un seul mot à gauche du =".into());
+        }
+        let inconnus: Vec<String> = percevoir_phrase(sens).into_iter().filter(|x| !self.connus.contains(x)).collect();
+        if !inconnus.is_empty() {
+            return Err(format!("je ne connais pas non plus « {} »", inconnus.join(", ")));
+        }
+        self.synonymes.insert(m[0].clone(), sens.trim().to_string());
+        self.connus.insert(m[0].clone());
+        Ok(())
+    }
+
     pub fn repondre(&mut self, question: &str) -> Reponse {
+        let question = &self.traduire(question);
         let (rep, rappele) = repondre_pur(
             &self.tissu,
             &self.cortex,
@@ -537,6 +568,11 @@ impl Cerveau {
                 w.f32(e.force)?;
                 w.u32(e.consolide as u32)?;
             }
+            w.u32(self.synonymes.len() as u32)?;
+            for (a, b) in &self.synonymes {
+                w.texte(a)?;
+                w.texte(b)?;
+            }
             w.0.flush()?;
         }
         std::fs::rename(tmp, chemin)
@@ -554,6 +590,7 @@ impl Cerveau {
             graine: r.u64()?,
             threads,
             ram_max_go,
+            activite: 0.04,
         };
         let mut c = Cerveau::nouveau(p);
         c.tissu.seuil_base = r.f32s()?;
@@ -590,6 +627,13 @@ impl Cerveau {
             c.hippocampe.ajouter_charge(question, reponse, force, consolide);
         }
         c.caches.resize_with(c.hippocampe.episodes.len(), || None);
+        if let Ok(ns) = r.u32() {
+            for _ in 0..ns {
+                let (a, b) = (r.texte()?, r.texte()?);
+                c.connus.insert(a.clone());
+                c.synonymes.insert(a, b);
+            }
+        }
         Ok(c)
     }
 }

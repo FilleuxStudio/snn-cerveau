@@ -40,6 +40,11 @@ fn lire_options() -> Options {
             "--eval" => o.eval = true,
             "--bench" => o.bench = true,
             "--bench-max" => { o.bench_max = val(i).expect("--bench-max N"); i += 1; }
+            "--activite" => {
+                let a: f32 = args.get(i + 1).and_then(|v| v.replace(',', ".").trim_end_matches('%').parse().ok()).expect("--activite PCT");
+                o.p.activite = (if a > 1.0 { a / 100.0 } else { a }).clamp(0.005, 0.2);
+                i += 1;
+            }
             "--lecture" => { o.p.n_lecture = val(i).expect("--lecture N"); i += 1; }
             "--ram" => {
                 o.p.ram_max_go = args.get(i + 1).and_then(|v| v.replace(',', ".").parse().ok()).expect("--ram GO");
@@ -66,10 +71,11 @@ fn estimation_memoire(p: &Params, vocab: usize, jetons: usize) -> f32 {
 fn naissance(o: &Options) -> Cerveau {
     let p = o.p;
     println!(
-        "🧠 Naissance d'un cerveau à impulsions : {} neurones, {} synapses, lecture sur {} neurones, {} threads, budget {:.1} Go",
+        "🧠 Naissance d'un cerveau à impulsions : {} neurones, {} synapses, lecture sur {} neurones, activité cible {:.1} %, {} threads, budget {:.1} Go",
         p.n,
         p.synapses(),
         p.nl(),
+        p.activite * 100.0,
         p.threads,
         p.ram_max_go
     );
@@ -112,6 +118,7 @@ fn afficher_aide() {
         "Commandes :
   (texte libre)          poser une question
   /apprendre Q = R       apprendre une nouvelle réponse
+  /sens mot = expression expliquer un mot (ex. /sens ok = d'accord)
   /corriger R            corriger ma dernière réponse
   /bien                  confirmer ma dernière réponse
   /dormir                consolider la mémoire (rejeu)
@@ -158,7 +165,10 @@ fn afficher_reponse(rep: &cerveau::Reponse, ms: f32) {
     }
     match rep.source {
         Source::Cortex => println!("snn > {}   [cortex {:.0} %, {:.0} ms]", rep.texte, rep.confiance * 100.0, ms),
-        Source::Hippocampe => println!("snn > {}   [souvenir de « {} » {:.2}, {:.0} ms]", rep.texte, rep.souvenir.as_deref().unwrap_or(""), rep.confiance, ms),
+        Source::Hippocampe => {
+            let inc = if rep.inconnus.is_empty() { String::new() } else { format!(", mots inconnus ignorés : {}", rep.inconnus.join(", ")) };
+            println!("snn > {}   [j'ai compris « {} » ({:.2}{inc}), {:.0} ms]", rep.texte, rep.souvenir.as_deref().unwrap_or(""), rep.confiance, ms)
+        }
         Source::Incertain => {
             let mut msg = String::from("snn > 🤔 ");
             if !rep.inconnus.is_empty() {
@@ -171,7 +181,11 @@ fn afficher_reponse(rep: &cerveau::Reponse, ms: f32) {
             } else {
                 msg += &format!("Ma meilleure idée : « {} ».", rep.texte);
             }
-            msg += " Apprends-moi avec /corriger <réponse> (ou /bien si c'est juste).";
+            msg += if rep.inconnus.is_empty() {
+                " Apprends-moi avec /corriger <réponse>."
+            } else {
+                " Apprends-moi avec /corriger <réponse>, ou explique un mot avec /sens mot = …"
+            };
             println!("{msg}");
         }
     }
@@ -293,6 +307,13 @@ fn main() {
                         println!("😊 {ok}/{n} souvenirs consolidés");
                     }
                 }
+                "sens" => match reste.split_once('=') {
+                    Some((m, sens)) => match c.apprendre_sens(m, sens) {
+                        Ok(_) => println!("snn > Compris : « {} » veut dire « {} ».", m.trim(), sens.trim()),
+                        Err(e) => println!("snn > Je ne peux pas : {e}."),
+                    },
+                    None => println!("Usage : /sens mot = expression connue   (ex. /sens ok = d'accord)"),
+                },
                 "quiz" => {
                     let n = reste.parse::<usize>().unwrap_or(5).min(c.hippocampe.episodes.len());
                     let total = c.hippocampe.episodes.len();
