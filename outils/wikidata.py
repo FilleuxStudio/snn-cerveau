@@ -44,7 +44,10 @@ def nfc(s):
     return unicodedata.normalize("NFC", s.replace("’", "'").strip())
 
 def maj(s):
-    return s[:1].upper() + s[1:] if s else s
+    """Majuscule initiale, sauf pour les noms comme « iPhone », « eBay »."""
+    if not s or (len(s) > 1 and s[1].isupper()):
+        return s
+    return s[:1].upper() + s[1:]
 
 def hors(cle, taux=0.04):
     return int(hashlib.sha1(cle.encode()).hexdigest()[:8], 16) / 0xFFFFFFFF < taux
@@ -59,6 +62,8 @@ PLURIEL = {"États-Unis", "Pays-Bas", "Philippines", "Émirats arabes unis", "Co
 MASC_E = {"Mexique", "Cambodge", "Mozambique", "Zimbabwe", "Belize", "Suriname", "Libéria", "Bélize", "Royaume-Uni"}
 VOYELLES = "AEIOUYÉÈÊÎÔÂH"
 
+CONSONNE = {"Honduras", "Hongrie", "Yémen"}
+
 def formes(nom):
     """Renvoie (de, le, en) : « de la France », « la France », « en France »."""
     if nom in SANS_ARTICLE:
@@ -66,7 +71,7 @@ def formes(nom):
         return de, nom, "à " + nom
     if nom in PLURIEL:
         return "des " + nom, "les " + nom, "aux " + nom
-    voy = nom[0] in VOYELLES
+    voy = nom[0] in VOYELLES and nom not in CONSONNE   # h aspiré : « la Hongrie », « le Yémen »
     premier = re.split(r"[ -]", nom)[0]          # « Corée du Sud », « Guinée-Bissau »
     fem = premier.endswith("e") and nom not in MASC_E and premier not in MASC_E
     if voy:
@@ -115,8 +120,10 @@ SELECT ?pays ?nom (GROUP_CONCAT(DISTINCT ?capL; separator="|") AS ?caps)
         de, le, en = formes(nom)
         pl = nom in PLURIEL
         caps = [c for c in v(l, "caps").split("|") if c]
+        if len(caps) == 2 and "Palestine" in nom:
+            caps = []                    # statut contesté : on ne tranche pas
         if 1 <= len(caps) <= 2:
-            r = (f"la capitale {de} est {caps[0]}." if len(caps) == 1 else f"{de[:1].upper()}{de[1:]} a deux capitales : {caps[0]} et {caps[1]}.")
+            r = (f"la capitale {de} est {caps[0]}." if len(caps) == 1 else f"{le[:1].upper()}{le[1:]} a deux capitales : {caps[0]} et {caps[1]}.")
             ajouter("géographie", f"quelle est la capitale {de} ?", r,
                     [f"capitale {de} ?", f"quelle ville est la capitale {de} ?", f"{le} a pour capitale quelle ville ?"], src(q, "P36"), "cap" + q)
             if len(caps) == 1:

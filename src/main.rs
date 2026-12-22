@@ -30,10 +30,11 @@ struct Options {
     bench: bool,
     bench_max: usize,
     bench_rapide: bool,
+    lecture_explicite: bool,
 }
 
 fn lire_options() -> Options {
-    let mut o = Options { p: Params::default(), reinit: false, epoques: 8, eval: false, bench: false, bench_max: 600, bench_rapide: false };
+    let mut o = Options { p: Params::default(), reinit: false, epoques: 8, eval: false, bench: false, bench_max: 600, bench_rapide: false, lecture_explicite: false };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < args.len() {
@@ -57,7 +58,7 @@ fn lire_options() -> Options {
                 o.p.prudence = args.get(i + 1).and_then(|v| v.replace(',', ".").parse::<f32>().ok()).expect("--prudence 0..1").clamp(0.0, 1.0);
                 i += 1;
             }
-            "--lecture" => { o.p.n_lecture = val(i).expect("--lecture N"); i += 1; }
+            "--lecture" => { o.p.n_lecture = val(i).expect("--lecture N"); o.lecture_explicite = true; i += 1; }
             "--ram" => {
                 o.p.ram_max_go = args.get(i + 1).and_then(|v| v.replace(',', ".").parse().ok()).expect("--ram GO");
                 i += 1;
@@ -80,8 +81,42 @@ fn estimation_memoire(p: &Params, vocab: usize, jetons: usize) -> f32 {
     (p.octets_tissu() + cortex + caches) as f32 / 1e9
 }
 
+/// Ajuste la population de lecture pour que la naissance tienne dans le budget RAM.
+/// Le cache des états du tissu (∝ jetons × k) est le poste qui grossit avec les données.
+fn ajuster_au_budget(o: &Options, fiches: &[donnees::Fiche]) -> Params {
+    let mut p = o.p;
+    let jetons: usize = fiches.iter().map(|f| tokeniseur::decouper(&f.reponse).len() + 1).sum();
+    let mut vocab = std::collections::HashSet::new();
+    for f in fiches {
+        for m in tokeniseur::decouper(&f.reponse) {
+            vocab.insert(m);
+        }
+    }
+    let avant = estimation_memoire(&p, vocab.len(), jetons);
+    if avant <= p.ram_max_go * 0.95 {
+        return p;
+    }
+    if o.lecture_explicite {
+        println!("   ⚠️ mémoire estimée {avant:.1} Go > budget {:.1} Go : la naissance risque de déborder (--lecture imposé).", p.ram_max_go);
+        return p;
+    }
+    let nl0 = p.nl();
+    while p.n_lecture > 2_000 && estimation_memoire(&p, vocab.len(), jetons) > p.ram_max_go * 0.95 {
+        p.n_lecture = p.nl() * 9 / 10 / 500 * 500;
+    }
+    println!(
+        "   ⚖️ {jetons} jetons à apprendre : lecture réduite de {nl0} à {} neurones pour tenir dans {:.1} Go ({avant:.1} → {:.1} Go estimés).",
+        p.nl(),
+        p.ram_max_go,
+        estimation_memoire(&p, vocab.len(), jetons)
+    );
+    println!("      (pour garder {nl0} neurones de lecture : --ram {:.0} ou --lecture {nl0})", avant.ceil() + 1.0);
+    p
+}
+
 fn naissance(o: &Options) -> Cerveau {
-    let p = o.p;
+    let fiches: Vec<donnees::Fiche> = donnees::charger_dossier(DOSSIER, false).into_iter().filter(|f| f.split == "train").collect();
+    let p = ajuster_au_budget(o, &fiches);
     println!(
         "🧠 Naissance d'un cerveau à impulsions : {} neurones, {} synapses, lecture sur {} neurones (k = {}{}), activité cible {:.1} %, {} threads, budget {:.1} Go",
         p.n,
@@ -93,7 +128,7 @@ fn naissance(o: &Options) -> Cerveau {
         p.threads,
         p.ram_max_go
     );
-    let fiches: Vec<donnees::Fiche> = donnees::charger_dossier(DOSSIER, true).into_iter().filter(|f| f.split == "train").collect();
+    let _ = donnees::charger_dossier(DOSSIER, true); // affiche le détail par fichier
     let t = Instant::now();
     let mut c = Cerveau::nouveau(p);
     println!("   🔗 tissu câblé en {:.1} s ({:.2} Go)", t.elapsed().as_secs_f32(), p.octets_tissu() as f32 / 1e9);

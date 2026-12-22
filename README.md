@@ -161,21 +161,48 @@ Une fiche par ligne :
 - Normalisation : Unicode NFC, apostrophes droites, majuscules et accents conservés dans les réponses,
   doublons supprimés (même question perçue : le premier fichier l'emporte).
 
+- **`parent`** (reformulations seulement) : identifiant de la fiche d'origine. Une reformulation
+  (« Dis-moi, … », « Leffy, … », « … stp ? ») garde exactement la réponse de sa fiche parente ;
+  elle apprend à Leffy à reconnaître une question malgré les mots de politesse et les tics de langage.
+  Les variantes et les questions `hors`/`piege` ne sont jamais reformulées : le banc d'essai reste honnête.
+
+Chaque fichier fait **2 Mo** (≈ 38 000 fiches au total, ≈ 18 000 de base + ≈ 20 000 reformulations) :
+
 | Fichier | Contenu | Source / licence |
 |---|---|---|
-| `00-persona.jsonl` | identité, goûts, langues de Leffy | rédigé, CC0 |
-| `10-conversation.jsonl` | conversation courante + pièges | rédigé, CC0 |
-| `15-moteurs.jsonl` | véhicules et moteurs thermiques | rédigé, CC0 |
-| `20-culture.jsonl` | culture générale (sciences, histoire, arts, maths…) | rédigé, CC0 |
-| `25-informatique.jsonl` | informatique générale, **cloud computing**, **programmation**, réseaux et sécurité, IA (111 fiches) | rédigé, CC0 |
-| `30-wikidata.jsonl` | pays, éléments, œuvres, tableaux, prix Nobel | **Wikidata, CC0**, source Q/P par fiche |
-| `35-dictionnaire.jsonl` | 291 définitions des mots les plus fréquents des romans | **lexèmes Wikidata, CC0** |
+| `00-persona.jsonl` | identité, vie, études, goûts (≈ 140 avis cohérents), opinions, langues de Leffy | rédigé, CC0 |
+| `10-conversation.jsonl` | salutations, émotions, relances, limites, humour ; phrases de l'utilisateur (prénom, âge, ville, métier, goûts) ; pièges | rédigé, CC0 |
+| `15-moteurs.jsonl` | mécanique (≈ 160 fiches rédigées) + constructeurs (pays, fondation, fondateurs) et modèles automobiles | rédigé + **Wikidata, CC0** |
+| `20-culture.jsonl` | culture générale rédigée + départements, régions, films primés (Palme d'or, Oscar, Lion d'or) | rédigé + **Wikidata, CC0** |
+| `25-informatique.jsonl` | matériel, programmation, cloud, réseaux et sécurité, IA et neurosciences + langages, systèmes, navigateurs, consoles | rédigé + **Wikidata, CC0** |
+| `30-wikidata.jsonl` | pays, éléments, œuvres, tableaux, prix Nobel, rivières de France, montagnes | **Wikidata, CC0**, source Q/P par fiche |
+| `35-dictionnaire.jsonl` | définitions, synonymes, contraires, traductions français ↔ anglais | **lexèmes Wikidata, CC0** |
 | `textes/*.txt` | **12 extraits de romans et essais** (Madame Bovary, Le Rouge et le Noir, La Princesse de Clèves, Eugénie Grandet, Du côté de chez Swann, Notre-Dame de Paris, Les Misérables, Les Trois Mousquetaires, Jules Verne, Zadig, Descartes), ~250 000 caractères chacun | **domaine public**, Project Gutenberg |
 
-Régénérer : `python3 outils/generer_donnees.py`, `python3 outils/wikidata.py`,
-`python3 outils/dictionnaire.py` et `python3 outils/textes.py` (accès internet
-requis, environ 2 à 8 minutes ; une section qui dépasse le délai du serveur est ignorée, et vous pouvez
-relancer). `--seuil-celebrite N` règle le nombre de faits (plus bas = plus de faits = plus de vocabulaire).
+Régénérer (accès internet requis, environ 10 minutes) :
+
+```bash
+python3 outils/generer_donnees.py        # fiches rédigées (00 → 25), intentions dans outils/intentions.py
+python3 outils/wikidata.py               # 30-wikidata (pays, éléments, œuvres, Nobel…)
+python3 outils/wikidata_themes.py        # cache : constructeurs, modèles, départements, rivières, films, langages…
+python3 outils/dictionnaire.py           # 35-dictionnaire (mots fréquents des romans)
+python3 outils/dictionnaire_etendu.py    # cache : définitions, synonymes, traductions
+python3 outils/textes.py                 # textes du domaine public
+python3 outils/construire_dataset.py     # assemblage, dédoublonnage, reformulations → 2 Mo par fichier
+```
+
+`construire_dataset.py --taille-mo 0.5` produit des fichiers plus petits (naissance plus rapide) ;
+`--sans-reformulations` garde seulement les fiches de base. Une section Wikidata qui dépasse le délai du
+serveur est ignorée : relancez simplement.
+
+> ⚠️ **14 Mo de données, c'est ≈ 450 000 jetons** : avec le tissu par défaut (250 000 neurones,
+> `--lecture 32000`), le cortex (≈ 7,9 Go) et le cache des états du tissu (≈ 4,3 Go) dépassent largement le budget, et la naissance prend plusieurs heures.
+> Pour ce jeu de données, préférez :
+> `cargo run --release -- --reinit --neurones 100000 --synapses 600 --lecture 8000 --ram 8`
+> (≈ 3,4 Go estimés : le cortex, 20 000 mots × 24 000 entrées, en est le plus gros poste).
+> Si l'estimation dépasse `--ram`, la naissance **réduit automatiquement** la population de lecture
+> pour tenir dans le budget (sauf si `--lecture` est imposé), et une barre de progression indique le
+> temps restant pendant le calcul des états du tissu.
 
 Ajouter vos données : déposez un `.jsonl` dans `donnees/` (puis `--reinit`), ou `/lire fichier.jsonl`
 en cours de discussion. L'ancien format texte `question = réponse` reste accepté.
@@ -343,3 +370,11 @@ de `donnees/`, apprises à sa naissance.
 - Bellec et al. (2020), e-prop. Neftci, Mostafa & Zenke (2019), gradients de substitution.
 - Horowitz (2014), *Computing's energy problem (and what we can do about it)*, ISSCC.
 - Pan et al. (2025), *SpikingBrain*. Wikidata (CC0) : https://www.wikidata.org
+
+## Licences et crédits
+
+- **Code** : licence MIT (voir `LICENSE`).
+- **Données** : fiches rédigées et données Wikidata (faits et lexèmes) sous **CC0** ; extraits de romans du
+  **domaine public** (Project Gutenberg, en-têtes retirés) ; chaque fiche indique sa source.
+- **Développement** : projet conçu et écrit avec l'aide de **Claude** (Anthropic), à partir des idées, des tests
+  et des retours de son auteur.

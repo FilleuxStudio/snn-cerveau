@@ -1,53 +1,11 @@
-# ─────────────────────────────────────────────
-#  Rust / Cargo
-# ─────────────────────────────────────────────
-# Dossier de compilation (cargo build / cargo run)
+# Compilation
 /target/
-**/target/
-# Sauvegardes de rustfmt
-**/*.rs.bk
-# Symboles de débogage (Windows / MSVC)
-*.pdb
-# Remarque : Cargo.lock est VERSIONNÉ exprès (c'est un programme, pas une bibliothèque :
-# tout le monde compile alors exactement les mêmes versions).
-
-# ─────────────────────────────────────────────
-#  Cerveau entraîné et résultats générés
-# ─────────────────────────────────────────────
-# Cerveau sauvegardé (de quelques centaines de Mo à 1 Go : trop gros pour GitHub ;
-# chacun le recrée avec « cargo run --release -- --reinit »)
+# Cerveau entraîné (≈ 1 Go : trop gros pour GitHub, chacun le recrée avec cargo run --release)
 cerveau.snn
 cerveau.snn.tmp
-*.snn
-# Rapports du banc d'essai et expériences locales
+# Résultats générés localement
 /bench/
 /balayage/
-/comparaison/
-# (les exemples de rapports à publier sont dans exemples_bench/, qui reste versionné)
-*.log
-journal.txt
-
-# ─────────────────────────────────────────────
-#  Outils Python (génération des données)
-# ─────────────────────────────────────────────
-__pycache__/
-*.py[cod]
-.venv/
-venv/
-# Cache des requêtes Wikidata (régénéré par outils/wikidata_themes.py et dictionnaire_etendu.py)
-/outils/cache/
-
-# ─────────────────────────────────────────────
-#  Éditeurs et systèmes
-# ─────────────────────────────────────────────
-.vscode/
-.idea/
-*.swp
-*~
+# Systèmes
 .DS_Store
 Thumbs.db
-desktop.ini
-
-# Secrets éventuels (ne jamais publier)
-.env
-*.key

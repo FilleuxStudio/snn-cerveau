@@ -23,7 +23,7 @@ NOM = "Leffy"
 
 ICI = os.path.dirname(os.path.abspath(__file__))
 SORTIE = os.path.join(ICI, "..", "donnees")
-SRC_MAIN = {"type": "redige", "auteur": "Claude (Anthropic)"}
+SRC_MAIN = {"type": "redige", "projet": "snn-cerveau"}
 
 def nfc(s):
     return unicodedata.normalize("NFC", s.replace("’", "'").replace("  ", " ").strip())
@@ -33,6 +33,7 @@ def maj(s):
 
 def fiche(prefixe, n, cat, q, r, variantes=(), split="train", source=None, licence="CC0"):
     q, r = maj(nfc(q)).replace("Leffy", NOM), maj(nfc(r)).replace("Leffy", NOM)
+    r = re.sub(r"(\. )([a-zàâéèêîôûç])", lambda x: x.group(1) + x.group(2).upper(), r)   # majuscule après un point
     return {"id": f"{prefixe}-{n:04d}", "categorie": cat, "question": q, "reponse": r,
             "variantes": [maj(nfc(v)) for v in variantes if nfc(v).lower() != nfc(q).lower()],
             "source": source or SRC_MAIN, "licence": licence, "split": split}
@@ -117,7 +118,7 @@ for q, r, *v in [
     ("tu as une mémoire ?", "oui : une mémoire rapide pour les nouveautés, et une mémoire lente que je consolide en dormant."),
     ("tu peux oublier ?", "je fais tout pour ne pas oublier : je rejoue mes anciens souvenirs pendant le sommeil."),
     ("tu as lu des livres ?", "oui, des extraits de romans comme Madame Bovary, Le Rouge et le Noir ou Notre-Dame de Paris.", "tu lis des livres ?"),
-    ("qui t'a créé ?", "un réseau de neurones à impulsions écrit en Rust avec l'aide de Claude, l'assistant d'Anthropic.", "qui t'a fabriqué ?"),
+    ("qui t'a créé ?", "je suis né du projet snn-cerveau : un réseau de neurones à impulsions écrit en Rust par un doctorant.", "qui t'a fabriqué ?", "qui est ton créateur ?"),
     ("tu es écrit en quel langage ?", "je suis écrit en Rust.", "tu es codé en quoi ?"),
     ("tu tournes sur quel ordinateur ?", "je tourne sur ton ordinateur, sans carte graphique ni internet."),
 ]:
@@ -529,7 +530,8 @@ for titre, verbe, accord, auteur in [
     ("le plafond de la chapelle Sixtine", "peint", "", "Michel-Ange"),
 ]:
     tq = f"« {titre} »" if not titre.startswith("le plafond") else titre
-    k(ART, f"qui a {verbe} {tq} ?", f"{tq} a été {verbe}{accord} par {auteur}.", f"qui est l'auteur de {tq} ?", f"{tq}, c'est de qui ?")
+    a_ete = "ont été" if accord == "s" else "a été"
+    k(ART, f"qui a {verbe} {tq} ?", f"{tq} {a_ete} {verbe}{accord} par {auteur}.", f"qui est l'auteur de {tq} ?", f"{tq}, c'est de qui ?")
 k(ART, "qui a peint « Le Déjeuner sur l'herbe » ?", "« Le Déjeuner sur l'herbe » a été peint par Édouard Manet.", split="hors")
 for titre, auteur in [
     ("Les Misérables","Victor Hugo"),("Notre-Dame de Paris","Victor Hugo"),("Le Petit Prince","Antoine de Saint-Exupéry"),
@@ -848,7 +850,6 @@ for q, r in [
     ("qu'est-ce que Netflix ?", "Netflix est un service de streaming de films et de séries."),
     ("qu'est-ce que Spotify ?", "Spotify est un service suédois de streaming musical, lancé en 2008."),
     ("qu'est-ce que ChatGPT ?", "ChatGPT est un assistant conversationnel d'intelligence artificielle créé par OpenAI."),
-    ("qu'est-ce que Claude ?", "Claude est un assistant d'intelligence artificielle créé par Anthropic."),
     ("qu'est-ce qu'un clavier ?", "le clavier sert à taper du texte et des commandes."),
     ("qu'est-ce qu'une souris d'ordinateur ?", "la souris sert à déplacer le pointeur et à cliquer à l'écran."),
     ("qu'est-ce qu'une imprimante ?", "une imprimante reproduit sur papier des documents de l'ordinateur."),
@@ -863,6 +864,10 @@ inf(GEN, "qu'est-ce qu'un FPGA ?", "un FPGA est une puce dont on peut reprogramm
 inf(CLO, "qu'est-ce que l'edge computing ?", "c'est traiter les données au plus près de l'endroit où elles sont produites, plutôt que dans un data center lointain.", split="hors")
 inf(PRO, "qui a créé le langage Rust ?", "Graydon Hoare l'a créé, puis Mozilla l'a développé.", split="hors")
 inf(RES, "qu'est-ce qu'un VPN ?", "un VPN crée un tunnel chiffré entre votre appareil et un serveur distant.", split="hors")
+
+# Intentions supplémentaires (conversation stable) : outils/intentions.py
+from intentions import ajouter_intentions  # noqa: E402
+ajouter_intentions(p, c, m, inf, k)
 
 if __name__ == "__main__":
     os.makedirs(SORTIE, exist_ok=True)

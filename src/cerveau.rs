@@ -316,6 +316,17 @@ fn repondre_pur(v: &Vue, e: &mut Etat, question: &str, threads: usize) -> (Repon
 }
 
 /// Découpe `elements` en `threads` paquets traités en parallèle.
+/// « 42 s », « 7 min », « 2 h 05 ».
+fn duree(s: f32) -> String {
+    if s < 90.0 {
+        format!("{s:.0} s")
+    } else if s < 3600.0 {
+        format!("{:.0} min", s / 60.0)
+    } else {
+        format!("{} h {:02}", (s / 3600.0) as u32, ((s % 3600.0) / 60.0) as u32)
+    }
+}
+
 fn en_parallele<T: Sync, R: Send>(elements: &[T], threads: usize, f: impl Fn(&[T]) -> R + Sync) -> Vec<R> {
     if elements.is_empty() {
         return Vec::new();
@@ -540,10 +551,40 @@ impl Cerveau {
             return;
         }
         let (tissu, mots, eps, n) = (&self.tissu, &self.mots, &self.hippocampe.episodes, self.p.n);
+        // Barre de progression (utile quand il y a des dizaines de milliers de souvenirs)
+        let total = manquants.len();
+        let faits = std::sync::atomic::AtomicUsize::new(0);
+        let t0 = std::time::Instant::now();
+        let dernier = std::sync::Mutex::new(t0);
         let res = en_parallele(&manquants, self.p.threads, |paquet| {
             let mut e = Etat::nouveau(n);
-            paquet.iter().map(|&k| (k, sequence(tissu, &mut e, mots, &eps[k].question, &eps[k].reponse))).collect::<Vec<_>>()
+            paquet
+                .iter()
+                .map(|&k| {
+                    let s = sequence(tissu, &mut e, mots, &eps[k].question, &eps[k].reponse);
+                    let f = faits.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    if total >= 500 {
+                        if let Ok(mut d) = dernier.try_lock() {
+                            if d.elapsed().as_secs_f32() >= 5.0 || f == total {
+                                *d = std::time::Instant::now();
+                                let ecoule = t0.elapsed().as_secs_f32();
+                                let reste = ecoule / f as f32 * (total - f) as f32;
+                                print!(
+                                    "\r   🧩 états du tissu : {f}/{total} souvenirs ({:.0} %) · reste ≈ {}   ",
+                                    100.0 * f as f32 / total as f32,
+                                    duree(reste)
+                                );
+                                let _ = std::io::Write::flush(&mut std::io::stdout());
+                            }
+                        }
+                    }
+                    (k, s)
+                })
+                .collect::<Vec<_>>()
         });
+        if total >= 500 {
+            println!();
+        }
         for (k, s) in res.into_iter().flatten() {
             self.caches[k] = Some(s);
         }
