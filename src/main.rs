@@ -1,6 +1,9 @@
+mod bench;
 mod cerveau;
 mod cortex;
+mod donnees;
 mod hippocampe;
+mod json;
 mod params;
 mod reseau;
 mod rng;
@@ -17,39 +20,17 @@ use params::Params;
 const FICHIER: &str = "cerveau.snn";
 const DOSSIER: &str = "donnees";
 
-fn charger_paires(chemin: &str) -> Vec<(String, String)> {
-    std::fs::read_to_string(chemin)
-        .unwrap_or_default()
-        .lines()
-        .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
-        .filter_map(|l| l.split_once(" = "))
-        .map(|(q, r)| (q.trim().to_string(), r.trim().to_string()))
-        .collect()
-}
-
-fn toutes_les_donnees() -> Vec<(String, String)> {
-    let mut fichiers: Vec<_> = std::fs::read_dir(DOSSIER)
-        .map(|d| d.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "txt")).collect())
-        .unwrap_or_default();
-    fichiers.sort();
-    let mut paires = Vec::new();
-    for f in fichiers {
-        let p = charger_paires(&f.to_string_lossy());
-        println!("   📄 {} : {} paires", f.display(), p.len());
-        paires.extend(p);
-    }
-    paires
-}
-
 struct Options {
     p: Params,
     reinit: bool,
     epoques: usize,
     eval: bool,
+    bench: bool,
+    bench_max: usize,
 }
 
 fn lire_options() -> Options {
-    let mut o = Options { p: Params::default(), reinit: false, epoques: 8, eval: false };
+    let mut o = Options { p: Params::default(), reinit: false, epoques: 8, eval: false, bench: false, bench_max: 600 };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < args.len() {
@@ -57,6 +38,13 @@ fn lire_options() -> Options {
         match args[i].as_str() {
             "--reinit" => o.reinit = true,
             "--eval" => o.eval = true,
+            "--bench" => o.bench = true,
+            "--bench-max" => { o.bench_max = val(i).expect("--bench-max N"); i += 1; }
+            "--lecture" => { o.p.n_lecture = val(i).expect("--lecture N"); i += 1; }
+            "--ram" => {
+                o.p.ram_max_go = args.get(i + 1).and_then(|v| v.replace(',', ".").parse().ok()).expect("--ram GO");
+                i += 1;
+            }
             "--neurones" => { o.p.n = val(i).expect("--neurones N"); i += 1; }
             "--synapses" => { o.p.k_sortie = val(i).expect("--synapses K (par neurone)"); i += 1; }
             "--threads" => { o.p.threads = val(i).expect("--threads T"); i += 1; }
@@ -70,27 +58,33 @@ fn lire_options() -> Options {
 }
 
 fn estimation_memoire(p: &Params, vocab: usize, jetons: usize) -> f32 {
-    let synapses = p.synapses() as f32 * 8.0;
-    let cortex = p.dim() as f32 * (vocab.div_ceil(256) * 256) as f32 * 4.0;
-    let caches = jetons as f32 * (2 * p.k_wta() + p.k_wta() + 1) as f32 * 8.0;
-    (synapses + cortex + caches) / 1e9
+    let cortex = vocab.div_ceil(256) * p.octets_par_bloc();
+    let caches = jetons * (3 * p.k_wta() + 1) * 8;
+    (p.octets_tissu() + cortex + caches) as f32 / 1e9
 }
 
 fn naissance(o: &Options) -> Cerveau {
     let p = o.p;
-    println!("🧠 Naissance d'un cerveau à impulsions : {} neurones, {} synapses, {} threads", p.n, p.synapses(), p.threads);
-    let paires = toutes_les_donnees();
+    println!(
+        "🧠 Naissance d'un cerveau à impulsions : {} neurones, {} synapses, lecture sur {} neurones, {} threads, budget {:.1} Go",
+        p.n,
+        p.synapses(),
+        p.nl(),
+        p.threads,
+        p.ram_max_go
+    );
+    let fiches: Vec<donnees::Fiche> = donnees::charger_dossier(DOSSIER, true).into_iter().filter(|f| f.split == "train").collect();
     let t = Instant::now();
     let mut c = Cerveau::nouveau(p);
-    println!("   🔗 tissu câblé en {:.1} s", t.elapsed().as_secs_f32());
-    let phrases: Vec<String> = paires.iter().flat_map(|(q, r)| [q.clone(), r.clone()]).collect();
+    println!("   🔗 tissu câblé en {:.1} s ({:.2} Go)", t.elapsed().as_secs_f32(), p.octets_tissu() as f32 / 1e9);
+    let phrases: Vec<String> = fiches.iter().flat_map(|f| [f.question.clone(), f.reponse.clone()]).collect();
     c.maturer(&phrases, 40, true);
-    for (q, r) in &paires {
-        c.memoriser(q, r);
+    for f in &fiches {
+        c.memoriser(&f.question, &f.reponse);
     }
     let jetons: usize = c.hippocampe.episodes.iter().map(|e| e.reponse.len() + 1).sum();
     println!(
-        "   📚 {} souvenirs, {} mots de vocabulaire, {} jetons — mémoire estimée ≈ {:.1} Go",
+        "   📚 {} souvenirs, {} mots de vocabulaire, {} jetons — mémoire estimée ≈ {:.2} Go",
         c.hippocampe.episodes.len(),
         c.mots.len(),
         jetons,
@@ -121,7 +115,7 @@ fn afficher_aide() {
   /corriger R            corriger ma dernière réponse
   /bien                  confirmer ma dernière réponse
   /dormir                consolider la mémoire (rejeu)
-  /lire fichier.txt      apprendre un fichier « question = réponse »
+  /lire fichier           apprendre un fichier .jsonl (ou .txt « question = réponse »)
   /quiz N                me tester sur N souvenirs au hasard
   /stats                 état du cerveau
   /sauver                sauvegarder
@@ -132,9 +126,15 @@ fn afficher_aide() {
 fn afficher_stats(c: &Cerveau) {
     let ep = &c.hippocampe.episodes;
     let conso = ep.iter().filter(|e| e.consolide).count();
-    println!("📊 Neurones : {} | synapses : {} ({:.2} Go)", c.p.n, c.p.synapses(), c.p.synapses() as f32 * 8.0 / 1e9);
+    println!("📊 Neurones : {} | synapses : {} ({:.2} Go)", c.p.n, c.p.synapses(), c.p.octets_tissu() as f32 / 1e9);
     println!("   Code creux lu : {} neurones actifs sur {} (k-WTA ×3 traces)", c.p.k_wta(), c.p.n);
-    println!("   Vocabulaire : {} mots | cortex : {:.2} Go réservés", c.mots.len(), c.cortex.octets() as f32 / 1e9);
+    println!("   Lecture : {} neurones de projection | vocabulaire : {} mots | cortex : {:.2} Go", c.p.nl(), c.mots.len(), c.cortex.octets() as f32 / 1e9);
+    println!(
+        "   Mémoire estimée : {:.2} Go / budget {:.1} Go — place pour ≈ {} mots nouveaux",
+        c.octets_estimes() as f32 / 1e9,
+        c.p.ram_max_go,
+        c.marge_vocabulaire().max(0)
+    );
     println!("   Cache des états : {:.2} Go", c.octets_caches() as f32 / 1e9);
     println!("   Souvenirs : {} (dont {} consolidés dans le cortex)", ep.len(), conso);
     println!("   Activité : {:.1} % des neurones par pas de temps", c.activite * 100.0);
@@ -181,7 +181,7 @@ fn main() {
     let o = lire_options();
     let mut c = if !o.reinit && Path::new(FICHIER).exists() {
         let t = Instant::now();
-        match Cerveau::charger(FICHIER, o.p.threads) {
+        match Cerveau::charger(FICHIER, o.p.threads, o.p.ram_max_go) {
             Ok(c) => {
                 println!(
                     "🧠 Cerveau rechargé ({} neurones, {} synapses, {} souvenirs) en {:.1} s.",
@@ -190,7 +190,8 @@ fn main() {
                     c.hippocampe.episodes.len(),
                     t.elapsed().as_secs_f32()
                 );
-                if o.p.n != Params::default().n || o.p.k_sortie != Params::default().k_sortie {
+                let d = Params::default();
+                if o.p.n != d.n || o.p.k_sortie != d.k_sortie || o.p.n_lecture != d.n_lecture {
                     println!("   (les options de taille ne s'appliquent qu'avec --reinit)");
                 }
                 c
@@ -203,6 +204,13 @@ fn main() {
     } else {
         naissance(&o)
     };
+
+    if o.bench {
+        let fiches = donnees::charger_dossier(DOSSIER, false);
+        let ob = bench::OptionsBench { max_par_jeu: o.bench_max, un_essai: 20, dossier: "bench".into() };
+        bench::lancer(&mut c, &fiches, &ob);
+        return;
+    }
 
     if o.eval {
         let t = Instant::now();
@@ -274,12 +282,13 @@ fn main() {
                     _ => println!("Pose-moi d'abord une question."),
                 },
                 "lire" => {
-                    let paires = charger_paires(reste);
-                    if paires.is_empty() {
-                        println!("Rien à lire dans « {reste} » (format : question = réponse).");
+                    let fiches: Vec<donnees::Fiche> =
+                        donnees::charger_fichier(Path::new(reste)).into_iter().filter(|f| f.split == "train").collect();
+                    if fiches.is_empty() {
+                        println!("Rien à lire dans « {reste} » (.jsonl, ou .txt « question = réponse »).");
                     } else {
-                        let nouveaux = paires.iter().filter(|(q, r)| c.memoriser(q, r).1).count();
-                        println!("📖 {} lignes, {} nouveaux souvenirs. Je dors pour consolider...", paires.len(), nouveaux);
+                        let nouveaux = fiches.iter().filter(|f| c.memoriser(&f.question, &f.reponse).1).count();
+                        println!("📖 {} fiches, {} nouveaux souvenirs. Je dors pour consolider...", fiches.len(), nouveaux);
                         let (ok, n) = c.dormir(8, 3, true);
                         println!("😊 {ok}/{n} souvenirs consolidés");
                     }

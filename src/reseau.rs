@@ -7,6 +7,9 @@
 //!   thread. Plusieurs « pensées » peuvent ainsi être simulées en même temps
 //!   sur les cœurs du M4.
 //!
+//! Le cortex ne lit qu'une population de projection (`n_lecture` neurones
+//! excitateurs) : le tissu peut grossir sans que la mémoire du cortex explose.
+//!
 //! Neurones LIF, loi de Dale (80 % E / 20 % I), seuil adaptatif, période
 //! réfractaire, homéostasie, propagation pilotée par événements, et lecture
 //! par codes creux « k-gagnants » (k-WTA), comme les cellules de Kenyon du
@@ -33,7 +36,11 @@ pub const TAUX_CIBLE: f32 = 0.04;
 pub struct Tissu {
     pub p: Params,
     cibles: Vec<u32>, // n × k_sortie, à plat (contigu en mémoire)
-    poids: Vec<f32>,
+    /// Poids quantifiés sur 1 octet : w = base(type présynaptique) × (0,5 + q/255).
+    /// 5 octets par synapse au lieu de 8 : 200 M de synapses tiennent en 1 Go.
+    poids_q: Vec<u8>,
+    lut_exc: [f32; 256],
+    lut_inh: [f32; 256],
     pub seuil_base: Vec<f32>,
 }
 
@@ -105,20 +112,20 @@ impl Tissu {
         let (n, k) = (p.n, p.k_sortie);
         let e = p.echelle_poids();
         let mut cibles = Vec::with_capacity(n * k);
-        let mut poids = Vec::with_capacity(n * k);
+        let mut poids_q = Vec::with_capacity(n * k);
         for i in 0..n {
-            let base = if i < p.n_exc() { POIDS_EXC } else { POIDS_INH } * e;
             let mut c = 0;
             while c < k {
                 let j = rng.entier(n);
                 if j != i {
                     cibles.push(j as u32);
-                    poids.push(base * (0.5 + rng.uniforme()));
+                    poids_q.push((rng.suivant() >> 56) as u8);
                     c += 1;
                 }
             }
         }
-        Tissu { p, cibles, poids, seuil_base: vec![SEUIL_INITIAL; n] }
+        let lut = |base: f32| std::array::from_fn(|q| base * e * (0.5 + q as f32 / 255.0));
+        Tissu { p, cibles, poids_q, lut_exc: lut(POIDS_EXC), lut_inh: lut(POIDS_INH), seuil_base: vec![SEUIL_INITIAL; n] }
     }
 
     pub fn pas(&self, e: &mut Etat) {
@@ -145,15 +152,16 @@ impl Tissu {
             }
         }
         // Propagation événementielle : coût ∝ nombre d'impulsions.
-        let k = self.p.k_sortie;
+        let (k, n_exc) = (self.p.k_sortie, self.p.n_exc());
         for idx in 0..e.pointes.len() {
             let i = e.pointes[idx] as usize;
             e.rapide[i] += 1.0;
             e.lente[i] += 1.0;
             e.compteur[i] += 1.0;
-            let (c, w) = (&self.cibles[i * k..(i + 1) * k], &self.poids[i * k..(i + 1) * k]);
-            for (&j, &wj) in c.iter().zip(w) {
-                e.entree[j as usize] += wj;
+            let lut = if i < n_exc { &self.lut_exc } else { &self.lut_inh };
+            let (c, q) = (&self.cibles[i * k..(i + 1) * k], &self.poids_q[i * k..(i + 1) * k]);
+            for (&j, &qj) in c.iter().zip(q) {
+                e.entree[j as usize] += lut[qj as usize];
             }
         }
         e.nb_pointes += e.pointes.len() as u64;
@@ -173,17 +181,19 @@ impl Tissu {
     /// Fige l'empreinte de la question dans la mémoire de travail.
     pub fn fixer_contexte(&self, e: &mut Etat) {
         let mut ctx = Vec::new();
-        let max = e.compteur.iter().cloned().fold(0.0f32, f32::max).max(1.0);
-        k_gagnants(&e.compteur, self.p.k_wta(), 1.0 / max, 0, &mut e.tmp, &mut ctx);
+        let nl = self.p.nl();
+        let max = e.compteur[..nl].iter().cloned().fold(0.0f32, f32::max).max(1.0);
+        k_gagnants(&e.compteur[..nl], self.p.k_wta(), 1.0 / max, 0, &mut e.tmp, &mut ctx);
         e.contexte = ctx;
     }
 
     /// Code creux lu par le cortex (indices croissants).
     pub fn caracteristiques(&self, e: &mut Etat, x: &mut Vec<(u32, f32)>) {
         x.clear();
-        let (n, k) = (self.p.n as u32, self.p.k_wta());
-        k_gagnants(&e.rapide, k, 1.0, 0, &mut e.tmp, x);
-        k_gagnants(&e.lente, k, ECHELLE_LENTE, n, &mut e.tmp, x);
+        let (nl, k) = (self.p.nl(), self.p.k_wta());
+        let n = nl as u32;
+        k_gagnants(&e.rapide[..nl], k, 1.0, 0, &mut e.tmp, x);
+        k_gagnants(&e.lente[..nl], k, ECHELLE_LENTE, n, &mut e.tmp, x);
         x.extend(e.contexte.iter().map(|&(i, v)| (i + 2 * n, v)));
         x.push((3 * n, 1.0)); // biais
     }

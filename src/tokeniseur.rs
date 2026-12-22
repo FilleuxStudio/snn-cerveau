@@ -1,7 +1,9 @@
 //! Découpe le texte en mots (et ponctuation), et recolle les mots en phrase.
 
+/// Découpe en conservant la casse (les réponses gardent « Tokyo »,
+/// « Victor Hugo ») ; la perception des questions, elle, ignore la casse.
 pub fn decouper(texte: &str) -> Vec<String> {
-    let t = texte.to_lowercase().replace('’', "'");
+    let t = texte.replace('’', "'").replace(['«', '»'], "\"");
     let mut sortie = Vec::new();
     let mut courant = String::new();
     for ch in t.chars() {
@@ -14,7 +16,7 @@ pub fn decouper(texte: &str) -> Vec<String> {
             if !courant.is_empty() {
                 sortie.push(std::mem::take(&mut courant));
             }
-            if "?!.,;:".contains(ch) {
+            if "?!.,;:\"()".contains(ch) {
                 sortie.push(ch.to_string());
             }
         }
@@ -27,8 +29,22 @@ pub fn decouper(texte: &str) -> Vec<String> {
 
 pub fn recoller(mots: &[&str]) -> String {
     let mut s = String::new();
-    for (i, m) in mots.iter().enumerate() {
-        if i > 0 && !s.ends_with('\'') && *m != "," && *m != "." {
+    let mut ouvert = false;
+    for m in mots {
+        if *m == "\"" {
+            if ouvert {
+                s.push_str(" »");
+            } else {
+                if !s.is_empty() && !s.ends_with(' ') && !s.ends_with('\'') {
+                    s.push(' ');
+                }
+                s.push_str("« ");
+            }
+            ouvert = !ouvert;
+            continue;
+        }
+        let colle = matches!(*m, "," | "." | ")");
+        if !s.is_empty() && !colle && !s.ends_with('\'') && !s.ends_with('(') && !s.ends_with(' ') {
             s.push(' ');
         }
         s.push_str(m);
@@ -45,7 +61,7 @@ pub fn recoller(mots: &[&str]) -> String {
 /// courantes (« ecrit » = « écrit », « c est » = « c'est », « ? » oublié).
 pub fn percevoir(mot: &str) -> Option<String> {
     let mut s = String::with_capacity(mot.len());
-    for ch in mot.chars() {
+    for ch in mot.chars().flat_map(|c| c.to_lowercase()) {
         match ch {
             'à' | 'â' | 'ä' => s.push('a'),
             'é' | 'è' | 'ê' | 'ë' => s.push('e'),
@@ -67,4 +83,21 @@ pub fn percevoir(mot: &str) -> Option<String> {
 /// Mots perçus d'une question.
 pub fn percevoir_phrase(texte: &str) -> Vec<String> {
     decouper(texte).iter().filter_map(|m| percevoir(m)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn aller_retour() {
+        let t = "« Les Misérables » a été écrit par Victor Hugo.";
+        let m = decouper(t);
+        let v: Vec<&str> = m.iter().map(|s| s.as_str()).collect();
+        assert_eq!(recoller(&v), t);
+        let t2 = "L'adn est la molécule qui porte l'information génétique.";
+        let m2 = decouper(t2);
+        let v2: Vec<&str> = m2.iter().map(|s| s.as_str()).collect();
+        assert_eq!(recoller(&v2), t2);
+        assert_eq!(percevoir_phrase("Qui a ÉCRIT « Les Misérables » ?"), vec!["qui", "a", "ecrit", "les", "miserables"]);
+    }
 }

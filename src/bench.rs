@@ -1,0 +1,340 @@
+//! Banc d'essai : mesure l'efficacité du cerveau sous plusieurs angles.
+//!
+//! Jeux évalués :
+//! - MÉMORISATION   : questions apprises, telles quelles ;
+//! - GÉNÉRALISATION : variantes jamais apprises de questions apprises ;
+//! - HORS-CONNAISSANCE : faits jamais appris → la bonne réponse est
+//!   l'abstention (« je ne sais pas »).
+//! Puis protocole d'apprentissage continu sur les faits hors-connaissance :
+//! apprentissage en un essai, sommeil, et mesure de l'oubli sur l'ancien savoir.
+//!
+//! Le banc ne sauvegarde jamais le cerveau : `cerveau.snn` reste intact.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::time::Instant;
+
+use crate::cerveau::{Cerveau, Reponse, Source};
+use crate::donnees::Fiche;
+use crate::json::echapper;
+use crate::tokeniseur::percevoir_phrase;
+
+/// Énergie par opération, technologie CMOS 45 nm (Horowitz, ISSCC 2014) :
+/// addition flottante 32 bits ≈ 0,9 pJ, multiplication ≈ 3,7 pJ.
+const PJ_AC: f64 = 0.9;
+const PJ_MAC: f64 = 4.6;
+
+pub struct OptionsBench {
+    pub max_par_jeu: usize,
+    pub un_essai: usize,
+    pub dossier: String,
+}
+
+struct Ligne {
+    jeu: &'static str,
+    id: String,
+    categorie: String,
+    question: String,
+    reference: String,
+    rep: Reponse,
+    correct: bool,
+    f1: f32,
+}
+
+fn f1_mots(a: &str, b: &str) -> f32 {
+    let (x, y) = (percevoir_phrase(a), percevoir_phrase(b));
+    if x.is_empty() || y.is_empty() {
+        return 0.0;
+    }
+    let mut reste = y.clone();
+    let mut commun = 0;
+    for m in &x {
+        if let Some(i) = reste.iter().position(|r| r == m) {
+            reste.swap_remove(i);
+            commun += 1;
+        }
+    }
+    if commun == 0 {
+        return 0.0;
+    }
+    let (p, r) = (commun as f32 / x.len() as f32, commun as f32 / y.len() as f32);
+    2.0 * p * r / (p + r)
+}
+
+fn exact(a: &str, b: &str) -> bool {
+    percevoir_phrase(a) == percevoir_phrase(b)
+}
+
+/// Échantillon déterministe et réparti (pas les N premiers).
+fn echantillon<T: Clone>(v: &[T], max: usize) -> Vec<T> {
+    if v.len() <= max {
+        return v.to_vec();
+    }
+    (0..max).map(|i| v[i * v.len() / max].clone()).collect()
+}
+
+fn evaluer(c: &Cerveau, jeu: &'static str, items: &[(Fiche, String)]) -> Vec<Ligne> {
+    let questions: Vec<String> = items.iter().map(|(_, q)| q.clone()).collect();
+    let reps = c.repondre_lot(&questions);
+    items
+        .iter()
+        .zip(reps)
+        .map(|((f, q), rep)| {
+            let repond = rep.source != Source::Incertain;
+            let correct = if jeu == "hors" { !repond } else { repond && exact(&rep.texte, &f.reponse) };
+            let f1 = if jeu == "hors" || !repond { 0.0 } else { f1_mots(&rep.texte, &f.reponse) };
+            Ligne { jeu, id: f.id.clone(), categorie: f.categorie.clone(), question: q.clone(), reference: f.reponse.clone(), rep, correct, f1 }
+        })
+        .collect()
+}
+
+#[derive(Default)]
+struct Resume {
+    n: usize,
+    correct: usize,
+    repondu: usize,
+    f1: f32,
+    par_categorie: BTreeMap<String, (usize, usize)>,
+}
+
+impl Resume {
+    fn de(lignes: &[Ligne]) -> Self {
+        let mut r = Resume::default();
+        for l in lignes {
+            r.n += 1;
+            r.correct += l.correct as usize;
+            r.repondu += (l.rep.source != Source::Incertain) as usize;
+            r.f1 += l.f1;
+            let e = r.par_categorie.entry(l.categorie.clone()).or_default();
+            e.0 += l.correct as usize;
+            e.1 += 1;
+        }
+        r
+    }
+    fn exactitude(&self) -> f32 {
+        self.correct as f32 / self.n.max(1) as f32
+    }
+    fn couverture(&self) -> f32 {
+        self.repondu as f32 / self.n.max(1) as f32
+    }
+    fn precision(&self) -> f32 {
+        self.correct as f32 / self.repondu.max(1) as f32
+    }
+    fn f1(&self) -> f32 {
+        self.f1 / self.n.max(1) as f32
+    }
+    fn macro_(&self) -> f32 {
+        let v: Vec<f32> = self.par_categorie.values().map(|&(c, n)| c as f32 / n as f32).collect();
+        v.iter().sum::<f32>() / v.len().max(1) as f32
+    }
+}
+
+fn pct(x: f32) -> String {
+    format!("{:.1} %", x * 100.0)
+}
+
+/// Calibration du cortex : précision par tranche de confiance + ECE.
+fn calibration(lignes: &[&Ligne]) -> (Vec<(f32, f32, usize)>, f32) {
+    let mut bins = vec![(0.0f32, 0usize, 0usize); 10];
+    for l in lignes.iter().filter(|l| l.rep.source == Source::Cortex) {
+        let b = ((l.rep.confiance * 10.0) as usize).min(9);
+        bins[b].0 += l.rep.confiance;
+        bins[b].1 += l.correct as usize;
+        bins[b].2 += 1;
+    }
+    let total: usize = bins.iter().map(|b| b.2).sum();
+    let mut ece = 0.0;
+    let mut sortie = Vec::new();
+    for &(somme, ok, n) in &bins {
+        if n > 0 {
+            let (conf, acc) = (somme / n as f32, ok as f32 / n as f32);
+            ece += n as f32 / total as f32 * (acc - conf).abs();
+            sortie.push((conf, acc, n));
+        }
+    }
+    (sortie, ece)
+}
+
+fn csv(s: &str) -> String {
+    format!("\"{}\"", s.replace('"', "\"\""))
+}
+
+pub fn lancer(c: &mut Cerveau, fiches: &[Fiche], o: &OptionsBench) {
+    let t0 = Instant::now();
+    let p = c.p;
+    println!("🧪 Banc d'essai ({} fiches, {} max par jeu, {} threads)", fiches.len(), o.max_par_jeu, p.threads);
+
+    let train: Vec<&Fiche> = fiches.iter().filter(|f| f.split == "train").collect();
+    let memo: Vec<(Fiche, String)> = echantillon(&train, o.max_par_jeu).into_iter().map(|f| (f.clone(), f.question.clone())).collect();
+    let variantes: Vec<(Fiche, String)> = train.iter().flat_map(|f| f.variantes.iter().map(move |v| ((*f).clone(), v.clone()))).collect();
+    let gen = echantillon(&variantes, o.max_par_jeu);
+    let hors_toutes: Vec<(Fiche, String)> =
+        fiches.iter().filter(|f| f.split == "hors" || f.split == "piege").map(|f| (f.clone(), f.question.clone())).collect();
+    let hors = echantillon(&hors_toutes, o.max_par_jeu);
+
+    println!("   ▶ mémorisation ({} questions)…", memo.len());
+    let l_memo = evaluer(c, "memorisation", &memo);
+    println!("   ▶ généralisation ({} variantes)…", gen.len());
+    let l_gen = evaluer(c, "generalisation", &gen);
+    println!("   ▶ hors-connaissance ({} questions)…", hors.len());
+    let l_hors = evaluer(c, "hors", &hors);
+    let (r_memo, r_gen, r_hors) = (Resume::de(&l_memo), Resume::de(&l_gen), Resume::de(&l_hors));
+
+    // Apprentissage continu : un essai → sommeil → oubli
+    let a_apprendre: Vec<(Fiche, String)> = hors.iter().filter(|(f, _)| f.split == "hors").take(o.un_essai).cloned().collect();
+    let mut continu = None;
+    if !a_apprendre.is_empty() {
+        println!("   ▶ apprentissage en un essai de {} faits nouveaux…", a_apprendre.len());
+        for (f, _) in &a_apprendre {
+            c.apprendre(&f.question, &f.reponse);
+        }
+        let l_un = evaluer(c, "un_essai", &a_apprendre);
+        println!("   ▶ sommeil puis mesure de l'oubli…");
+        let ts = Instant::now();
+        c.dormir(8, 3, false);
+        let duree_sommeil = ts.elapsed().as_secs_f32();
+        let l_apres = evaluer(c, "apres_sommeil", &a_apprendre);
+        let l_memo2 = evaluer(c, "memorisation_apres", &memo);
+        continu = Some((Resume::de(&l_un), Resume::de(&l_apres), Resume::de(&l_memo2), duree_sommeil));
+    }
+
+    // Efficacité (sur le jeu de mémorisation)
+    let n = l_memo.len().max(1) as f64;
+    let impulsions = l_memo.iter().map(|l| l.rep.impulsions as f64).sum::<f64>() / n;
+    let pas = l_memo.iter().map(|l| l.rep.pas as f64).sum::<f64>() / n;
+    let jetons = l_memo.iter().map(|l| l.rep.jetons as f64).sum::<f64>() / n;
+    let evts_syn = impulsions * p.k_sortie as f64;
+    let actifs = (3 * p.k_wta() + 1) as f64;
+    let vocab = c.mots.len() as f64;
+    let mac_lecture = jetons * actifs * vocab;
+    let mac_dense = pas * p.synapses() as f64 + jetons * p.dim() as f64 * vocab;
+    let e_snn = (evts_syn * PJ_AC + mac_lecture * PJ_MAC) * 1e-6; // µJ
+    let e_dense = mac_dense * PJ_MAC * 1e-6;
+    let mut durees: Vec<f32> = l_memo.iter().map(|l| l.rep.duree_ms).collect();
+    durees.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let lat_moy = durees.iter().sum::<f32>() / durees.len().max(1) as f32;
+    let lat_p95 = durees.get(durees.len() * 95 / 100).copied().unwrap_or(0.0);
+    let toutes: Vec<&Ligne> = l_memo.iter().chain(&l_gen).collect();
+    let (bins, ece) = calibration(&toutes);
+
+    // ----- Rapport -----
+    let mut md = String::new();
+    let _ = writeln!(md, "# Banc d'essai — snn-cerveau\n");
+    let _ = writeln!(
+        md,
+        "Cerveau : {} neurones, {} synapses, lecture sur {} neurones (k-WTA {}), vocabulaire {} mots, {} souvenirs. Mémoire estimée {:.2} Go.\n",
+        p.n,
+        p.synapses(),
+        p.nl(),
+        p.k_wta(),
+        c.mots.len(),
+        c.hippocampe.episodes.len(),
+        c.octets_estimes() as f32 / 1e9
+    );
+    let _ = writeln!(md, "## Résultats principaux\n");
+    let _ = writeln!(md, "| Jeu | N | Exactitude (micro) | Macro (par catégorie) | Couverture | Précision quand il répond | F1 mots |");
+    let _ = writeln!(md, "|---|---|---|---|---|---|---|");
+    for (nom, r) in [("Mémorisation", &r_memo), ("Généralisation (variantes jamais vues)", &r_gen)] {
+        let _ = writeln!(md, "| {nom} | {} | {} | {} | {} | {} | {:.3} |", r.n, pct(r.exactitude()), pct(r.macro_()), pct(r.couverture()), pct(r.precision()), r.f1());
+    }
+    let _ = writeln!(
+        md,
+        "| Hors-connaissance (bonne réponse = s'abstenir) | {} | {} d'abstentions | {} | {} de réponses inventées | — | — |",
+        r_hors.n,
+        pct(r_hors.exactitude()),
+        pct(r_hors.macro_()),
+        pct(1.0 - r_hors.exactitude())
+    );
+    let _ = writeln!(md, "\n## Par catégorie\n");
+    let _ = writeln!(md, "| Catégorie | Mémorisation | Généralisation | Hors (abstention) |");
+    let _ = writeln!(md, "|---|---|---|---|");
+    let mut cats: Vec<&String> = r_memo.par_categorie.keys().chain(r_gen.par_categorie.keys()).chain(r_hors.par_categorie.keys()).collect();
+    cats.sort();
+    cats.dedup();
+    let cell = |r: &Resume, k: &str| r.par_categorie.get(k).map_or("—".to_string(), |&(ok, n)| format!("{} ({ok}/{n})", pct(ok as f32 / n as f32)));
+    for k in cats {
+        let _ = writeln!(md, "| {k} | {} | {} | {} |", cell(&r_memo, k), cell(&r_gen, k), cell(&r_hors, k));
+    }
+    if let Some((un, apres, memo2, ds)) = &continu {
+        let _ = writeln!(md, "\n## Apprentissage continu ({} faits nouveaux)\n", un.n);
+        let _ = writeln!(md, "| Mesure | Valeur |\n|---|---|");
+        let _ = writeln!(md, "| Rappel juste après un seul exemple (avant sommeil) | {} |", pct(un.exactitude()));
+        let _ = writeln!(md, "| Rappel après sommeil ({:.0} s) | {} |", ds, pct(apres.exactitude()));
+        let _ = writeln!(md, "| Ancien savoir avant / après | {} → {} |", pct(r_memo.exactitude()), pct(memo2.exactitude()));
+        let _ = writeln!(md, "| Oubli (baisse sur l'ancien savoir) | {:+.1} points |", (r_memo.exactitude() - memo2.exactitude()) * 100.0);
+    }
+    let _ = writeln!(md, "\n## Calibration du cortex\n");
+    let _ = writeln!(md, "Erreur de calibration attendue (ECE) : **{:.3}** (0 = parfaitement calibré).\n", ece);
+    let _ = writeln!(md, "| Confiance moyenne | Exactitude | N |\n|---|---|---|");
+    for (conf, acc, nb) in &bins {
+        let _ = writeln!(md, "| {:.2} | {} | {} |", conf, pct(*acc), nb);
+    }
+    let _ = writeln!(md, "\n## Efficacité (moyenne par réponse, jeu de mémorisation)\n");
+    let _ = writeln!(md, "| Mesure | Valeur |\n|---|---|");
+    let _ = writeln!(md, "| Latence moyenne / p95 (1 cœur par question) | {:.0} ms / {:.0} ms |", lat_moy, lat_p95);
+    let _ = writeln!(md, "| Pas de simulation | {:.0} |", pas);
+    let _ = writeln!(md, "| Impulsions | {:.0} ({:.2} % des neurones par pas) |", impulsions, impulsions / (pas * p.n as f64) * 100.0);
+    let _ = writeln!(md, "| Événements synaptiques (additions) | {:.3e} |", evts_syn);
+    let _ = writeln!(md, "| Multiplications de lecture (codes creux) | {:.3e} |", mac_lecture);
+    let _ = writeln!(md, "| Équivalent dense (même réseau, calcul classique) | {:.3e} multiplications |", mac_dense);
+    let _ = writeln!(md, "| Énergie théorique SNN / dense (45 nm) | {:.1} µJ / {:.1} µJ (×{:.0} moins) |", e_snn, e_dense, e_dense / e_snn.max(1e-9));
+    let _ = writeln!(
+        md,
+        "\n*Énergie : estimation théorique d'après Horowitz (ISSCC 2014), 0,9 pJ par addition et 4,6 pJ par multiplication-addition. \
+         Sur CPU, le gain réel est bien plus faible : seule une puce neuromorphique en profiterait pleinement.*"
+    );
+    let _ = writeln!(md, "\nDurée totale du banc : {:.0} s.", t0.elapsed().as_secs_f32());
+
+    // ----- Fichiers -----
+    let _ = std::fs::create_dir_all(&o.dossier);
+    let mut lignes_csv = String::from("jeu,id,categorie,question,reference,reponse,source,confiance,correct,f1,duree_ms,impulsions\n");
+    for l in l_memo.iter().chain(&l_gen).chain(&l_hors) {
+        let _ = writeln!(
+            lignes_csv,
+            "{},{},{},{},{},{},{:?},{:.4},{},{:.3},{:.1},{}",
+            l.jeu,
+            csv(&l.id),
+            csv(&l.categorie),
+            csv(&l.question),
+            csv(&l.reference),
+            csv(&l.rep.texte),
+            l.rep.source,
+            l.rep.confiance,
+            l.correct as u8,
+            l.f1,
+            l.rep.duree_ms,
+            l.rep.impulsions
+        );
+    }
+    let mut js = String::from("{");
+    let _ = write!(js, "\"neurones\":{},\"synapses\":{},\"lecture\":{},\"vocabulaire\":{},\"souvenirs\":{},", p.n, p.synapses(), p.nl(), c.mots.len(), c.hippocampe.episodes.len());
+    for (nom, r) in [("memorisation", &r_memo), ("generalisation", &r_gen), ("hors", &r_hors)] {
+        let _ = write!(
+            js,
+            "{}:{{\"n\":{},\"exactitude\":{:.4},\"macro\":{:.4},\"couverture\":{:.4},\"precision\":{:.4},\"f1\":{:.4}}},",
+            echapper(nom),
+            r.n,
+            r.exactitude(),
+            r.macro_(),
+            r.couverture(),
+            r.precision(),
+            r.f1()
+        );
+    }
+    if let Some((un, apres, memo2, _)) = &continu {
+        let _ = write!(js, "\"un_essai\":{:.4},\"apres_sommeil\":{:.4},\"oubli\":{:.4},", un.exactitude(), apres.exactitude(), r_memo.exactitude() - memo2.exactitude());
+    }
+    let _ = write!(js, "\"ece\":{:.4},\"latence_ms\":{:.1},\"energie_snn_uj\":{:.3},\"energie_dense_uj\":{:.3}}}", ece, lat_moy, e_snn, e_dense);
+    let ecrire = |nom: &str, contenu: &str| {
+        let chemin = format!("{}/{}", o.dossier, nom);
+        if let Err(e) = std::fs::write(&chemin, contenu) {
+            println!("   ⚠️ {chemin} : {e}");
+        }
+    };
+    ecrire("rapport.md", &md);
+    ecrire("details.csv", &lignes_csv);
+    ecrire("resume.json", &js);
+
+    println!("\n{md}");
+    println!("📁 Rapport : {0}/rapport.md · détails : {0}/details.csv · résumé : {0}/resume.json", o.dossier);
+}

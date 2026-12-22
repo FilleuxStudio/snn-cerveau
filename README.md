@@ -1,145 +1,205 @@
-# 🧠 snn-cerveau v2
+# 🧠 snn-cerveau v3 — « Leffy »
 
-Un cerveau artificiel **à impulsions** de 100 000 neurones et 100 millions de synapses, écrit en
-Rust **sans aucune dépendance**. Il apprend une culture générale de base (~960 faits), retient
-une nouveauté en **un seul exemple**, la consolide **en dormant**, et **n'oublie pas** les anciennes
-connaissances quand il en apprend de nouvelles.
+Un cerveau artificiel **à impulsions** (SNN) écrit en Rust **sans aucune dépendance** :
+**200 000 neurones, 200 millions de synapses**, environ **3 000 faits** (culture générale +
+Wikidata), un persona (Leffy), un **banc d'essai** complet, et un budget mémoire de **4 Go**.
 
-## Lancer sur un MacBook Pro M4 Pro
+Il retient une nouveauté en **un seul exemple**, la consolide **en dormant**, **n'oublie pas**
+l'ancien savoir, et **dit quand il ne sait pas**.
+
+---
+
+## 1. Démarrage (MacBook Pro M4 Pro)
 
 ```bash
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh   # une seule fois
-cd snn-cerveau-v2
-cargo run --release
+cd snn-cerveau-v3
+cargo run --release              # 1er lancement : naissance + entraînement, puis discussion
 ```
 
-Au premier lancement, le cerveau « naît » : câblage, maturation, puis apprentissage de tous les
-fichiers de `donnees/`. Il est ensuite sauvegardé dans `cerveau.snn` et rechargé en quelques secondes.
+Le cerveau entraîné est sauvegardé dans `cerveau.snn` et rechargé aux lancements suivants.
+L'interface est en **ligne de commande** (Terminal) :
 
-### Choisir la taille
+```
+toi > quelle est la capitale du Japon ?
+snn > La capitale du Japon est Tokyo.        [cortex 77 %, 110 ms]
+toi > capitale de l allemagne
+snn > La capitale de l'Allemagne est Berlin.  [souvenir de « Quelle est la capitale de l'Allemagne ? » 0.94]
+toi > comment tu t'appelles ?
+snn > Je m'appelle Leffy.
+```
 
-| Commande | Neurones | Synapses | RAM (≈) |
-|---|---|---|---|
-| `cargo run --release -- --reinit --neurones 20000 --synapses 500` | 20 k | 10 M | 0,5 Go |
-| `cargo run --release` (défaut) | 100 k | 100 M | 3 Go |
-| `cargo run --release -- --reinit --neurones 150000 --synapses 2000` | 150 k | 300 M | 7 Go |
-| `cargo run --release -- --reinit --neurones 200000 --synapses 2500` | 200 k | 500 M | 11 Go |
+### Options
 
-Autres options : `--threads N`, `--epoques N` (8 par défaut), `--graine N`, `--eval`
-(teste tous les souvenirs et liste les échecs). Les options de taille ne s'appliquent qu'avec `--reinit`.
-`SNN_DEBUG=1 cargo run --release` affiche, pour chaque question, le souvenir le plus proche.
+| Option | Rôle | Défaut |
+|---|---|---|
+| `--reinit` | repartir d'un cerveau neuf | — |
+| `--neurones N` | taille du tissu | 200 000 |
+| `--synapses K` | synapses par neurone | 1 000 |
+| `--lecture N` | neurones de projection lus par le cortex | 24 000 |
+| `--ram GO` | budget mémoire (alerte si dépassé) | 4 |
+| `--epoques N` | époques de sommeil à la naissance | 8 |
+| `--threads N` | cœurs utilisés | tous |
+| `--eval` | restitution de tous les souvenirs | — |
+| `--bench [--bench-max N]` | **banc d'essai complet** (voir §5) | 600 par jeu |
 
-### Mesures (machine de test : 2 cœurs, sans GPU)
+`SNN_DEBUG=1 cargo run --release` affiche le souvenir le plus proche de chaque question.
 
-| Taille | Naissance | Souvenirs restitués | Temps de réponse |
-|---|---|---|---|
-| 20 k neurones / 10 M synapses | ~3 min | **962/962** | 30–110 ms |
-| 100 k neurones / 100 M synapses | ~16 min (RAM ≈ 2,8 Go, fichier 817 Mo) | **962/962** en un cycle de sommeil | 0,5–0,8 s |
+### Où va la mémoire ? (budget 4 Go)
 
-Le M4 Pro a 12 à 14 cœurs, bien plus rapides : comptez plusieurs fois moins de temps.
-À grande taille, la sieste automatique après 5 nouveaux souvenirs peut prendre une à deux minutes.
+| Poste | Formule | Valeur par défaut |
+|---|---|---|
+| Synapses | n × K × 5 octets (cible u32 + poids u8) | 200 M → **1,0 Go** |
+| Cortex | (3 × lecture + 1) × vocabulaire × 4 octets | ≈ 74 Mo par tranche de 256 mots → ~1,3 Go pour 4 500 mots |
+| Cache du sommeil | jetons × (3k + 1) × 8 octets | ≈ 0,2 Go |
+| **Total** | | **≈ 2,6 Go** (place pour ~15 000 mots en plus) |
 
-`outils/culture.py` régénère `donnees/culture.txt` : c'est un bon point de départ pour écrire vos propres jeux de données.
+`/stats` affiche la mémoire estimée et la place restante pour de nouveaux mots.
+**Ce qui limite la croissance, c'est le vocabulaire, pas le nombre de neurones** : chaque mot
+nouveau ajoute une sortie au cortex. C'est pour cela que le cortex lit une *population de projection*
+(24 000 neurones) et non tout le tissu : on peut grossir le tissu sans faire exploser la mémoire.
 
-## Commandes
+---
+
+## 2. Leffy, le persona
+
+Leffy a 27 ans, il est docteur en informatique (sa thèse portait sur les réseaux de neurones à
+impulsions) et passionné de **véhicules et de moteurs thermiques** (il restaure une 205 GTI). Il parle
+français couramment et anglais au niveau B2, il est bon en maths et sociable.
+
+Il connaît une cinquantaine de faits techniques sur les moteurs : cycle à quatre temps, diesel et
+essence, turbo, couple et puissance, vilebrequin, taux de compression… Il répond aussi à des questions
+simples en anglais et traduit des mots courants.
+
+**Honnêteté** : si on lui demande s'il est humain ou une IA, il répond qu'il est un personnage joué
+par un réseau de neurones à impulsions.
+
+Pour modifier le persona : `outils/generer_donnees.py` (section PERSONA), puis
+`python3 outils/generer_donnees.py` et `cargo run --release -- --reinit`.
+
+---
+
+## 3. Données (JSONL normalisé)
+
+Une fiche par ligne :
+
+```json
+{"id":"wd-00042","categorie":"géographie","question":"Quelle est la capitale du Japon ?",
+ "reponse":"La capitale du Japon est Tokyo.",
+ "variantes":["Capitale du Japon ?","Quelle ville est la capitale du Japon ?"],
+ "source":{"type":"wikidata","id":"Q17","propriete":"P36","url":"https://www.wikidata.org/wiki/Q17"},
+ "licence":"CC0","split":"train"}
+```
+
+- **`split`** : `train` (appris), `hors` (vrai fait jamais appris : test d'abstention, puis
+  d'apprentissage en un essai), `piege` (question sans réponse valable : test d'abstention).
+- **`variantes`** : reformulations **jamais apprises**, qui mesurent la généralisation.
+- Normalisation : Unicode NFC, apostrophes droites, majuscules et accents conservés dans les réponses,
+  doublons supprimés (même question perçue : le premier fichier l'emporte).
+
+| Fichier | Contenu | Source / licence |
+|---|---|---|
+| `00-persona.jsonl` | identité, goûts, langues de Leffy | rédigé, CC0 |
+| `10-conversation.jsonl` | conversation courante + pièges | rédigé, CC0 |
+| `15-moteurs.jsonl` | véhicules et moteurs thermiques | rédigé, CC0 |
+| `20-culture.jsonl` | culture générale (sciences, histoire, arts, maths…) | rédigé, CC0 |
+| `30-wikidata.jsonl` | pays, éléments, œuvres, tableaux, prix Nobel | **Wikidata, CC0**, source Q/P par fiche |
+
+Régénérer : `python3 outils/generer_donnees.py` et `python3 outils/wikidata.py` (accès internet
+requis, environ 2 à 8 minutes ; une section qui dépasse le délai du serveur est ignorée, et vous pouvez
+relancer). `--seuil-celebrite N` règle le nombre de faits (plus bas = plus de faits = plus de vocabulaire).
+
+Ajouter vos données : déposez un `.jsonl` dans `donnees/` (puis `--reinit`), ou `/lire fichier.jsonl`
+en cours de discussion. L'ancien format texte `question = réponse` reste accepté.
+
+---
+
+## 4. Commandes en discussion
 
 | Commande | Effet |
 |---|---|
 | texte libre | poser une question |
-| `/apprendre Q = R` | apprendre une nouvelle réponse |
+| `/apprendre Q = R` | apprendre une nouvelle réponse (un seul exemple) |
 | `/corriger R` · `/bien` | corriger / renforcer la dernière réponse |
 | `/dormir` | consolider la mémoire |
-| `/lire fichier.txt` | apprendre un fichier `question = réponse` |
-| `/quiz N` | le tester sur N souvenirs |
-| `/stats` · `/sauver` · `/quitter` | état · sauvegarde · quitter |
+| `/lire fichier.jsonl` | apprendre un fichier |
+| `/quiz N` · `/stats` · `/sauver` · `/quitter` | tester · état · sauvegarde · quitter |
 
-Pour lui donner plus de culture, ajoutez des fichiers `.txt` (lignes `question = réponse`) dans
-`donnees/` puis relancez avec `--reinit`, ou utilisez `/lire` sans repartir de zéro.
+---
 
-## Architecture
+## 5. Banc d'essai (`--bench`)
+
+`cargo run --release -- --bench` écrit `bench/rapport.md`, `bench/details.csv` (une ligne par
+question) et `bench/resume.json`. Le banc ne modifie pas `cerveau.snn`.
+
+| Famille | Mesures |
+|---|---|
+| Mémorisation | exactitude sur les questions apprises |
+| **Généralisation** | exactitude et F1 au niveau des mots sur les **variantes jamais vues** |
+| Par catégorie | exactitude par thème, **macro-moyenne** (chaque thème compte pareil) et micro-moyenne |
+| **Abstention** | sur les faits `hors` et les `piege` : taux d'abstention, taux de réponses inventées |
+| Sélectivité | couverture (% de questions auxquelles il répond) et précision quand il répond |
+| Calibration | exactitude par tranche de confiance du cortex, **ECE** |
+| **Apprentissage continu** | rappel après un seul exemple, après sommeil, et **oubli** de l'ancien savoir |
+| Efficacité | latence, impulsions, événements synaptiques, comparaison avec un calcul dense, énergie théorique (45 nm, Horowitz 2014) |
+
+**Une réponse est juste** si elle est identique à la référence une fois la casse, les accents et la
+ponctuation ignorés (exact match). Le F1 au niveau des mots mesure la proximité partielle.
+
+### Résultats mesurés
+
+Voir la section « Résultats » en fin de document.
+
+---
+
+## 6. Architecture
 
 ```
-question ──► perception (accents, apostrophes, ponctuation normalisés)
+question ──► perception (casse, accents, apostrophes, ponctuation normalisés)
    │
-   ├──► couche d'entrée ──► HIPPOCAMPE (mémoire épisodique, 1 essai, habituation)
-   │                               │ rejeu pendant le sommeil
+   ├──► couche d'entrée ──► HIPPOCAMPE (1 essai, habituation, index inversé)
+   │                               │ rejeu pendant le sommeil (priorisé)
    ▼                               ▼
-TISSU À IMPULSIONS ──► codes creux k-WTA ──► CORTEX (règle locale) ──► mot suivant
-100 k LIF, 100 M synapses   rapide · lent · contexte (mémoire de travail)
+TISSU À IMPULSIONS ──► population de projection ──► codes k-WTA ──► CORTEX ──► mot suivant
+200 k LIF, 200 M synapses      24 k neurones          rapide · lent · contexte    règle locale
 ```
 
-### 1. Tissu à impulsions (`reseau.rs`)
-- Neurones LIF avec seuil adaptatif et période réfractaire ; loi de Dale (80 % E / 20 % I).
-- **Poids en 1/√K** : l'amplitude des fluctuations reste la même quelle que soit la taille, donc
-  le même réglage marche de 10 k à 200 k neurones (réseau équilibré E/I).
-- **Homéostasie parallèle** : à chaque tour, des phrases sont simulées sur tous les cœurs, puis chaque
-  neurone ajuste son seuil vers 4 % d'activité.
-- **Propagation par événements** : le coût suit le nombre d'impulsions, pas le nombre de synapses.
-- `Tissu` (structure, partagée en lecture) / `Etat` (activité, une copie par thread) : plusieurs
-  pensées sont simulées en parallèle, sans verrou.
+- **Tissu** : neurones LIF, seuil adaptatif, période réfractaire, loi de Dale (80 % E / 20 % I), poids
+  en 1/√K (réseau équilibré), homéostasie parallèle (activité cible 4 %), propagation par événements,
+  poids quantifiés sur 1 octet.
+- **Lecture** : trois codes creux « k-gagnants » (1,25 % de la population de projection) : trace rapide
+  (le mot), trace lente (la phrase), contexte (la question, maintenue comme une mémoire de travail).
+- **Cortex** : règle locale à trois facteurs (Δw = −η · activité · erreur, normalisée), blocs de
+  256 mots, seules les lignes actives sont lues ou écrites, parallèle sans verrou.
+- **Hippocampe** : mémoire épisodique en un essai, qui lit la couche d'entrée (rôle du cortex
+  entorhinal), avec habituation : les mots fréquents pèsent moins.
+- **Sommeil** : états du tissu mis en cache, rejeu entrelacé (anti-oubli), autoévaluation, rejeu
+  priorisé des souvenirs fragiles, sieste automatique après 5 nouveautés.
+- **Métacognition** : signal de nouveauté (mot inconnu), confiance minimale, garde-fou anti-boucle.
 
-### 2. Codes creux k-gagnants (k-WTA)
-Trois lectures de 1,25 % des neurones chacune : trace **rapide** (le mot courant), trace **lente**
-(la phrase), et **contexte** (empreinte de la question, figée pendant toute la réponse, comme une
-mémoire de travail préfrontale). L'inspiration vient des cellules de Kenyon de la drosophile et des
-cellules granulaires du cervelet : on projette dans un grand espace, puis on ne garde que les plus actifs.
+## 7. Limites (honnêtement)
 
-### 3. Cortex de lecture (`cortex.rs`)
-- Règle locale à trois facteurs : Δw = −η · activité · erreur, normalisée (NLMS).
-- **Disposition pensée pour la bande passante du M4** : poids en blocs de 256 mots ; la ligne d'un
-  neurone fait 1 Ko contigu ; seules les lignes des neurones actifs sont lues ou écrites. Chaque thread
-  possède ses blocs, ce qui donne un parallélisme sans verrou ni `unsafe`.
-- Un mot nouveau ajoute au pire un bloc, sans rien recopier. Une ligne jamais utilisée ne consomme
-  pas de RAM physique (allocation paresseuse).
+- Ce n'est **pas** un modèle de langage : il restitue et reconnaît ses connaissances, même mal
+  formulées, mais il ne compose pas de réponse nouvelle par raisonnement. Le score de **généralisation**
+  le montre clairement.
+- Le tissu est un **réservoir fixe** (*liquid state machine*) : seuls le cortex et l'hippocampe apprennent.
+- Il ne lit pas de texte libre : il lui faut des fiches question / réponse.
+- L'énergie « SNN » est **théorique** : sur CPU, le gain réel est faible ; il faudrait une puce neuromorphique.
 
-### 4. Hippocampe (`hippocampe.rs`)
-- Mémoire épisodique **en un essai**, qui grandit sans limite fixe.
-- Il lit la **couche d'entrée** (rôle du cortex entorhinal) plutôt que le réservoir, trop chaotique :
-  une question tronquée ou mal tapée est quand même reconnue (« capitale de l allemagne » → 0,94).
-- **Habituation** : un mot fréquent (« quelle », « est ») pèse moins qu'un mot rare (« allemagne »).
-- Index inversé : le rappel reste rapide avec des centaines de milliers de souvenirs.
+## 8. Pistes de recherche
 
-### 5. Sommeil et consolidation (`cerveau.rs`)
-- Le tissu étant fixe, ses états pour chaque souvenir sont **calculés une fois et mis en cache**.
-  Rejouer un souvenir ne coûte que la lecture corticale.
-- Le rejeu mélange anciens et nouveaux souvenirs, ce qui évite l'**oubli catastrophique**.
-- Il s'autoévalue et rejoue trois fois plus souvent les souvenirs mal consolidés (**rejeu priorisé**).
-- Il s'endort seul après 5 nouveaux souvenirs, et s'arrête de dormir quand il ne progresse plus.
-
-### 6. Métacognition
-- **Signal de nouveauté** : un mot jamais vu rend la réponse incertaine.
-- **Confiance** = probabilité minimale le long de la réponse ; un garde-fou détecte les boucles.
-- En cas de doute : réponse du cortex → sinon rappel de l'hippocampe (≥ 0,75) → sinon « je ne sais pas ».
-
-## Ce que c'est, et ce que ce n'est pas
-
-C'est une démonstration fonctionnelle de **mémoire continue** dans un SNN : apprentissage en un
-essai, consolidation, absence d'oubli catastrophique, croissance dynamique, métacognition.
-
-Ce n'est **pas** un modèle de langage : il ne généralise pas comme un LLM. Il restitue et reconnaît
-des connaissances apprises, même formulées un peu autrement, mais il ne compose pas de réponses
-nouvelles par raisonnement. Le tissu à impulsions est un **réservoir fixe** (liquid state machine) ;
-seuls le cortex et l'hippocampe apprennent.
-
-## Pistes de recherche (pour aller plus loin)
-
-1. **Tissu plastique** : STDP ou e-prop (Bellec et al., 2020) pour que le réservoir apprenne lui
-   aussi. Le cache des états devra alors être invalidé périodiquement (sommeil = recalcul).
-2. **Généralisation compositionnelle** : remplacer la lecture linéaire par une petite couche cachée
-   (toujours avec des règles locales), ou entraîner le tissu par gradients de substitution.
-3. **Conversion depuis un LLM** (style SpikingBrain) : transférer la culture d'un petit modèle
-   existant, puis greffer l'hippocampe et le sommeil pour l'apprentissage continu.
-4. **Neurogenèse** : ajouter des neurones au tissu quand le cortex sature.
-5. **Metal / GPU du M4** : le cortex (produits creux par blocs) se porte naturellement en noyau Metal.
-6. **Contexte conversationnel** : ne pas remettre le tissu au repos entre deux messages.
+1. Tissu plastique (STDP, e-prop) avec recalcul du cache à chaque sommeil.
+2. Couche cachée à règle locale, ou gradients de substitution, pour la généralisation compositionnelle.
+3. Conversion d'un petit LLM en SNN (à la SpikingBrain), puis greffe de l'hippocampe et du sommeil.
+4. Extraction de faits depuis du texte (Wikipédia) pour une vraie auto-alimentation.
+5. Noyaux Metal pour le cortex sur le GPU du M4.
 
 ## Références
 
-- Maass, Natschläger & Markram (2002), *Real-time computing without stable states* : liquid state machines.
-- McClelland, McNaughton & O'Reilly (1995), *Why there are complementary learning systems in the hippocampus and neocortex*.
-- Dasgupta, Stevens & Navlakha (2017), *A neural algorithm for a fundamental computing problem* : expansion + k-WTA chez la drosophile.
-- Turrigiano (2008), *The self-tuning neuron: synaptic scaling of excitatory synapses* : homéostasie.
-- van Vreeswijk & Sompolinsky (1996), *Chaos in neuronal networks with balanced excitatory and inhibitory activity*.
-- Bellec et al. (2020), *A solution to the learning dilemma for recurrent networks of spiking neurons* (e-prop).
-- Zenke & Ganguli (2018), *SuperSpike* ; Neftci, Mostafa & Zenke (2019), *Surrogate gradient learning in SNNs*.
-- Pan et al. (2025), *SpikingBrain: Spiking Brain-inspired Large Models*.
+- Maass, Natschläger & Markram (2002), *Real-time computing without stable states*.
+- McClelland, McNaughton & O'Reilly (1995), *Why there are complementary learning systems…*.
+- Dasgupta, Stevens & Navlakha (2017), *A neural algorithm for a fundamental computing problem*.
+- Turrigiano (2008), *The self-tuning neuron*. van Vreeswijk & Sompolinsky (1996), réseaux équilibrés E/I.
+- Bellec et al. (2020), e-prop. Neftci, Mostafa & Zenke (2019), gradients de substitution.
+- Horowitz (2014), *Computing's energy problem (and what we can do about it)*, ISSCC.
+- Pan et al. (2025), *SpikingBrain*. Wikidata (CC0) : https://www.wikidata.org

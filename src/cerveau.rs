@@ -22,15 +22,16 @@ pub const SEUIL_RAPPEL: f32 = 0.75;
 pub const SEUIL_CONFIANCE: f32 = 0.40;
 pub const SOMMEIL_AUTO: usize = 5;
 const LONGUEUR_MAX: usize = 40;
-const MAGIQUE: u32 = 0x534E_4E33; // "SNN3"
+const MAGIQUE: u32 = 0x534E_4E34; // "SNN4"
 
-#[derive(PartialEq)]
+#[derive(PartialEq, Clone, Copy, Debug)]
 pub enum Source {
     Cortex,
     Hippocampe,
     Incertain,
 }
 
+#[derive(Clone)]
 pub struct Reponse {
     pub texte: String,
     pub source: Source,
@@ -39,6 +40,11 @@ pub struct Reponse {
     pub inconnus: Vec<String>,
     /// Souvenir le plus proche et sa similarité (affiché avec SNN_DEBUG=1).
     pub plus_proche: Option<(String, f32)>,
+    /// Mesures pour le banc d'essai.
+    pub duree_ms: f32,
+    pub impulsions: u64,
+    pub pas: u64,
+    pub jetons: usize,
 }
 
 /// États du tissu pour chaque mot à prédire d'un souvenir (calculés une
@@ -58,6 +64,7 @@ pub struct Cerveau {
     etat: Etat,
     caches: Vec<Option<Sequence>>,
     pub activite: f32,
+    alerte_ram: bool,
 }
 
 // ---------- Fonctions « pures » (partageables entre threads) ----------
@@ -87,11 +94,18 @@ fn sequence(t: &Tissu, e: &mut Etat, mots: &[String], question: &str, reponse: &
 
 /// Le cortex produit la réponse mot à mot. Confiance = probabilité minimale.
 fn generer(t: &Tissu, c: &Cortex, mots: &[String], e: &mut Etat, question: &str, threads: usize) -> (Vec<u32>, f32) {
+    let r = generer_n(t, c, mots, e, question, threads);
+    (r.0, r.1)
+}
+
+fn generer_n(t: &Tissu, c: &Cortex, mots: &[String], e: &mut Etat, question: &str, threads: usize) -> (Vec<u32>, f32, usize) {
     lire_question(t, e, question);
     let mut sortie: Vec<u32> = Vec::new();
     let mut confiance: f32 = 1.0;
     let mut x = Vec::new();
+    let mut jetons = 0;
     for _ in 0..LONGUEUR_MAX {
+        jetons += 1;
         t.caracteristiques(e, &mut x);
         let p = c.probabilites(&x, &[REP], threads);
         let (m, pm) = p.iter().enumerate().fold((0usize, -1.0f32), |a, (k, &v)| if v > a.1 { (k, v) } else { a });
@@ -114,7 +128,61 @@ fn generer(t: &Tissu, c: &Cortex, mots: &[String], e: &mut Etat, question: &str,
         }
         t.presenter_mot(e, &mots[m]);
     }
-    (sortie, confiance)
+    (sortie, confiance, jetons)
+}
+
+pub fn texte_de(mots: &[String], ids: &[u32]) -> String {
+    let v: Vec<&str> = ids.iter().map(|&i| mots[i as usize].as_str()).collect();
+    recoller(&v)
+}
+
+/// Chaîne de décision complète : cortex → hippocampe → « je ne sais pas ».
+/// Fonction pure (partageable entre threads). Renvoie aussi l'indice du
+/// souvenir rappelé, pour le renforcer.
+#[allow(clippy::too_many_arguments)]
+fn repondre_pur(
+    t: &Tissu,
+    c: &Cortex,
+    mots: &[String],
+    h: &Hippocampe,
+    connus: &HashSet<String>,
+    e: &mut Etat,
+    question: &str,
+    threads: usize,
+) -> (Reponse, Option<usize>) {
+    let debut = std::time::Instant::now();
+    let (p0, s0) = (e.nb_pointes, e.nb_pas);
+    let inconnus: Vec<String> = percevoir_phrase(question).into_iter().filter(|m| !connus.contains(m)).collect();
+    let (ids, conf, jetons) = generer_n(t, c, mots, e, question, threads);
+    let brut = h.rappeler(question);
+    let plus_proche = brut.map(|(k, s)| (h.episodes[k].question.clone(), s));
+    let rappel = brut.filter(|&(_, s)| s >= SEUIL_RAPPEL);
+    let mut rappele = None;
+    let (texte, mut source, confiance, souvenir) = if conf >= SEUIL_CONFIANCE && !ids.is_empty() {
+        (texte_de(mots, &ids), Source::Cortex, conf, None)
+    } else if let Some((k, s)) = rappel {
+        rappele = Some(k);
+        (texte_de(mots, &h.episodes[k].reponse), Source::Hippocampe, s, Some(h.episodes[k].question.clone()))
+    } else {
+        (texte_de(mots, &ids), Source::Incertain, conf, None)
+    };
+    if !inconnus.is_empty() {
+        source = Source::Incertain;
+        rappele = None;
+    }
+    let rep = Reponse {
+        texte,
+        source,
+        confiance,
+        souvenir,
+        inconnus,
+        plus_proche,
+        duree_ms: debut.elapsed().as_secs_f32() * 1000.0,
+        impulsions: e.nb_pointes - p0,
+        pas: e.nb_pas - s0,
+        jetons,
+    };
+    (rep, rappele)
 }
 
 /// Découpe `elements` en `threads` paquets traités en parallèle.
@@ -145,6 +213,7 @@ impl Cerveau {
             etat: Etat::nouveau(p.n),
             caches: Vec::new(),
             activite: 0.0,
+            alerte_ram: false,
         };
         c.id("<rep>");
         c.id("<fin>");
@@ -158,7 +227,20 @@ impl Cerveau {
         let i = self.mots.len() as u32;
         self.mots.push(mot.to_string());
         self.index.insert(mot.to_string(), i);
+        let avant = self.cortex.blocs.len();
         self.cortex.ajuster_vocab(self.mots.len());
+        if self.cortex.blocs.len() > avant && !self.alerte_ram {
+            let go = self.octets_estimes() as f32 / 1e9;
+            if go > self.p.ram_max_go {
+                self.alerte_ram = true;
+                println!(
+                    "   ⚠️ mémoire estimée {:.1} Go > budget {:.1} Go ({} mots). Augmentez --ram ou réduisez --lecture.",
+                    go,
+                    self.p.ram_max_go,
+                    self.mots.len()
+                );
+            }
+        }
         i
     }
 
@@ -167,8 +249,7 @@ impl Cerveau {
     }
 
     pub fn texte(&self, ids: &[u32]) -> String {
-        let v: Vec<&str> = ids.iter().map(|&i| self.mots[i as usize].as_str()).collect();
-        recoller(&v)
+        texte_de(&self.mots, ids)
     }
 
     /// Maturation parallèle : à chaque tour, des phrases sont simulées sur
@@ -367,26 +448,44 @@ impl Cerveau {
     }
 
     pub fn repondre(&mut self, question: &str) -> Reponse {
-        let inconnus: Vec<String> = percevoir_phrase(question).into_iter().filter(|m| !self.connus.contains(m)).collect();
-        let (ids, conf) = generer(&self.tissu, &self.cortex, &self.mots, &mut self.etat, question, self.p.threads);
-        let brut = self.hippocampe.rappeler(question);
-        let plus_proche = brut.map(|(k, s)| (self.hippocampe.episodes[k].question.clone(), s));
-        let rappel = brut.filter(|&(_, s)| s >= SEUIL_RAPPEL);
-        let mut rep = if conf >= SEUIL_CONFIANCE && !ids.is_empty() {
-            Reponse { texte: self.texte(&ids), source: Source::Cortex, confiance: conf, souvenir: None, inconnus: vec![], plus_proche: None }
-        } else if let Some((k, s)) = rappel {
+        let (rep, rappele) = repondre_pur(
+            &self.tissu,
+            &self.cortex,
+            &self.mots,
+            &self.hippocampe,
+            &self.connus,
+            &mut self.etat,
+            question,
+            self.p.threads,
+        );
+        if let Some(k) = rappele {
             self.hippocampe.episodes[k].force += 0.5;
-            let e = &self.hippocampe.episodes[k];
-            Reponse { texte: self.texte(&e.reponse), source: Source::Hippocampe, confiance: s, souvenir: Some(e.question.clone()), inconnus: vec![], plus_proche: None }
-        } else {
-            Reponse { texte: self.texte(&ids), source: Source::Incertain, confiance: conf, souvenir: None, inconnus: vec![], plus_proche: None }
-        };
-        if !inconnus.is_empty() {
-            rep.source = Source::Incertain;
-            rep.inconnus = inconnus;
         }
-        rep.plus_proche = plus_proche;
         rep
+    }
+
+    /// Répond à beaucoup de questions en parallèle (banc d'essai).
+    pub fn repondre_lot(&self, questions: &[String]) -> Vec<Reponse> {
+        let (t, c, m, h, k, n) = (&self.tissu, &self.cortex, &self.mots, &self.hippocampe, &self.connus, self.p.n);
+        en_parallele(questions, self.p.threads, |paquet| {
+            let mut e = Etat::nouveau(n);
+            paquet.iter().map(|q| repondre_pur(t, c, m, h, k, &mut e, q, 1).0).collect::<Vec<_>>()
+        })
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// Mémoire estimée (octets) : tissu + cortex + cache + divers.
+    pub fn octets_estimes(&self) -> usize {
+        self.p.octets_tissu() + self.cortex.octets() + self.octets_caches() + self.p.n * 40 + self.hippocampe.episodes.len() * 256
+    }
+
+    /// Nombre de mots qu'on peut encore ajouter avant le budget RAM.
+    pub fn marge_vocabulaire(&self) -> isize {
+        let libre = self.p.ram_max_go as f64 * 1e9 - self.octets_estimes() as f64;
+        let reste_bloc = (self.cortex.blocs.len() * B) as isize - self.mots.len() as isize;
+        reste_bloc + (libre / self.p.octets_par_bloc() as f64 * B as f64).floor() as isize
     }
 
     pub fn octets_caches(&self) -> usize {
@@ -402,6 +501,7 @@ impl Cerveau {
             w.u32(MAGIQUE)?;
             w.u64(self.p.n as u64)?;
             w.u64(self.p.k_sortie as u64)?;
+            w.u64(self.p.n_lecture as u64)?;
             w.u64(self.p.graine)?;
             w.f32s(&self.tissu.seuil_base)?;
             w.u32(self.mots.len() as u32)?;
@@ -442,12 +542,19 @@ impl Cerveau {
         std::fs::rename(tmp, chemin)
     }
 
-    pub fn charger(chemin: &str, threads: usize) -> io::Result<Self> {
+    pub fn charger(chemin: &str, threads: usize, ram_max_go: f32) -> io::Result<Self> {
         let mut r = Lecteur(BufReader::with_capacity(1 << 22, File::open(chemin)?));
         if r.u32()? != MAGIQUE {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "fichier non reconnu (ancienne version ?)"));
         }
-        let p = Params { n: r.u64()? as usize, k_sortie: r.u64()? as usize, graine: r.u64()?, threads };
+        let p = Params {
+            n: r.u64()? as usize,
+            k_sortie: r.u64()? as usize,
+            n_lecture: r.u64()? as usize,
+            graine: r.u64()?,
+            threads,
+            ram_max_go,
+        };
         let mut c = Cerveau::nouveau(p);
         c.tissu.seuil_base = r.f32s()?;
         c.mots.clear();
