@@ -1,6 +1,7 @@
 mod analogie;
 mod bench;
 mod cerveau;
+mod conscience;
 mod cortex;
 mod donnees;
 mod hippocampe;
@@ -68,6 +69,9 @@ fn lire_options() -> Options {
             "--threads" => { o.p.threads = val(i).expect("--threads T"); i += 1; }
             "--epoques" => { o.epoques = val(i).expect("--epoques E"); i += 1; }
             "--graine" => { o.p.graine = val(i).expect("--graine G") as u64; i += 1; }
+            "--sans-conscience" => o.p.conscience = false,
+            "--reflexion" => { o.p.reflexion = val(i).expect("--reflexion K").max(1); i += 1; }
+            "--auto-eval" => { o.p.auto_eval = val(i).expect("--auto-eval N"); i += 1; }
             a => println!("option inconnue ignorée : {a}"),
         }
         i += 1;
@@ -118,7 +122,7 @@ fn naissance(o: &Options) -> Cerveau {
     let fiches: Vec<donnees::Fiche> = donnees::charger_dossier(DOSSIER, false).into_iter().filter(|f| f.split == "train").collect();
     let p = ajuster_au_budget(o, &fiches);
     println!(
-        "🧠 Naissance d'un cerveau à impulsions : {} neurones, {} synapses, lecture sur {} neurones (k = {}{}), activité cible {:.1} %, {} threads, budget {:.1} Go",
+        "🧠 Naissance d'un cerveau à impulsions : {} neurones, {} synapses, lecture sur {} neurones (k = {}{}), activité cible {:.1} %, {} threads, budget {:.1} Go{}",
         p.n,
         p.synapses(),
         p.nl(),
@@ -126,7 +130,8 @@ fn naissance(o: &Options) -> Cerveau {
         if p.k_adaptatif { ", adaptatif" } else { "" },
         p.activite * 100.0,
         p.threads,
-        p.ram_max_go
+        p.ram_max_go,
+        if p.conscience { format!(", conscience activée (réflexion ≤ {} cycles)", p.reflexion) } else { ", sans conscience (v3)".into() }
     );
     let _ = donnees::charger_dossier(DOSSIER, true); // affiche le détail par fichier
     let t = Instant::now();
@@ -202,6 +207,9 @@ fn afficher_aide() {
   /lire fichier           .jsonl ou .txt « question = réponse » : apprendre
                          .txt de texte libre (livre, notes…) : lire et retenir les phrases
   /quiz N                me tester sur N souvenirs au hasard
+  /pourquoi              expliquer comment j'ai trouvé ma dernière réponse (introspection)
+  /conscience            mon modèle de moi-même : compétences, confiance, fatigue
+  /contradictions        les contradictions repérées dans mes souvenirs
   /genSentance [N] [T]   inventer N questions et y répondre, puis N phrases libres
                          (T = température 0..1, 0,8 par défaut)
   /kill                  effacer toute la mémoire (demande confirmation)
@@ -242,6 +250,9 @@ fn sommeil_si_besoin(c: &mut Cerveau) {
 }
 
 fn afficher_reponse(rep: &cerveau::Reponse, ms: f32) {
+    if rep.cycles > 1 {
+        println!("      💭 (j'ai réfléchi en {} étapes : /pourquoi pour le détail)", rep.cycles);
+    }
     if std::env::var("SNN_DEBUG").is_ok() {
         if let Some((q, s)) = &rep.plus_proche {
             println!("      [debug] souvenir le plus proche : « {q} » ({s:.3})");
@@ -251,7 +262,7 @@ fn afficher_reponse(rep: &cerveau::Reponse, ms: f32) {
         Source::Cortex => println!("snn > {}   [cortex {:.0} %, {:.0} ms]", rep.texte, rep.confiance * 100.0, ms),
         Source::Hippocampe => {
             let inc = if rep.inconnus.is_empty() { String::new() } else { format!(", mots inconnus ignorés : {}", rep.inconnus.join(", ")) };
-            println!("snn > {}   [j'ai compris « {} » ({:.2}{inc}), {:.0} ms]", rep.texte, rep.souvenir.as_deref().unwrap_or(""), rep.confiance, ms)
+            println!("snn > {}   [j'ai compris « {} » ({:.0} %{inc}), {:.0} ms]", rep.texte, rep.souvenir.as_deref().unwrap_or(""), rep.confiance * 100.0, ms)
         }
         Source::Lecture => println!(
             "snn > 📖 D'après ce que j'ai lu dans « {} » : « {} »   [lecture {:.0} %, {:.0} ms]",
@@ -323,6 +334,9 @@ fn main() {
     };
 
     c.p.prudence = o.p.prudence;
+    c.p.conscience = o.p.conscience;
+    c.p.reflexion = o.p.reflexion;
+    c.p.auto_eval = o.p.auto_eval;
 
     if o.bench {
         let fiches = donnees::charger_dossier(DOSSIER, false);
@@ -408,6 +422,16 @@ fn main() {
                     }
                 }
                 "stats" => afficher_stats(&c),
+                "pourquoi" => println!("snn > 💭 {}", if c.p.conscience { c.soi.introspection() } else { "La conscience est désactivée (--sans-conscience).".into() }),
+                "conscience" => print!("{}", c.soi.etat((c.nouveaux as f32 / SOMMEIL_AUTO as f32).min(1.0))),
+                "contradictions" => {
+                    if c.soi.contradictions.is_empty() {
+                        println!("Je n'ai repéré aucune contradiction dans mes souvenirs (elles sont cherchées pendant le sommeil).");
+                    }
+                    for (q, a, b) in &c.soi.contradictions {
+                        println!("   🤔 « {q} » : « {a} » ou « {b} » ?");
+                    }
+                }
                 "sauver" => sauver(&c),
                 "dormir" => {
                     let t = Instant::now();
@@ -429,6 +453,7 @@ fn main() {
                 "corriger" => match (&der_q, reste.is_empty()) {
                     (Some(q), false) => {
                         let q = q.clone();
+                        c.retour(false);
                         c.apprendre(&q, reste);
                         println!("snn > Merci, je retiens : « {q} » → « {reste} »");
                         sommeil_si_besoin(&mut c);
@@ -439,6 +464,7 @@ fn main() {
                 "bien" => match (&der_q, &der_r) {
                     (Some(q), Some(r)) => {
                         let (q, r) = (q.clone(), r.clone());
+                        c.retour(true);
                         c.apprendre(&q, &r);
                         println!("snn > 😊 Merci, je renforce cette réponse.");
                         sommeil_si_besoin(&mut c);
@@ -488,6 +514,14 @@ fn main() {
                 }
                 _ => println!("Commande inconnue. /aide pour la liste."),
             }
+            continue;
+        }
+        let cle_q = tokeniseur::percevoir_phrase(ligne).join(" ");
+        if c.p.conscience
+            && c.soi.derniere.is_some()
+            && ["pourquoi", "pourquoi ca", "pourquoi tu dis ca", "pourquoi cette reponse", "comment tu sais", "comment tu sais ca", "comment tu le sais", "explique ta reponse"].contains(&cle_q.as_str())
+        {
+            println!("snn > 💭 {}", c.soi.introspection());
             continue;
         }
         let t = Instant::now();

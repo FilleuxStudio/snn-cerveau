@@ -21,20 +21,30 @@ pub struct Params {
     /// Lecture adaptative : le nombre de neurones lus suit l'activité cible
     /// (sinon il est fixé à 1,25 % de la population de projection).
     pub k_adaptatif: bool,
+    /// Conscience fonctionnelle (v4) : espace de travail global, modèle de soi,
+    /// attention qui module l'apprentissage. false = comportement de la v3.
+    pub conscience: bool,
+    /// Nombre maximal de cycles de réflexion avant de répondre (1 = aucun).
+    pub reflexion: usize,
+    /// Questions d'auto-évaluation par sommeil (coût ≈ autant de réponses).
+    pub auto_eval: usize,
 }
 
 impl Default for Params {
     fn default() -> Self {
         Params {
-            n: 250_000,
-            k_sortie: 1_200,
-            n_lecture: 32_000,
+            n: 100_000,
+            k_sortie: 300,
+            n_lecture: 12_000,
             threads: std::thread::available_parallelism().map(|x| x.get()).unwrap_or(4),
             graine: 42,
-            ram_max_go: 5.0,
+            ram_max_go: 8.0,
             activite: 0.04,
             prudence: 0.5,
             k_adaptatif: false,
+            conscience: true,
+            reflexion: 3,
+            auto_eval: 300,
         }
     }
 }

@@ -1,9 +1,10 @@
-# 🧠 snn-cerveau v3 — « Leffy »
+# 🧠 snn-cerveau v4 — « Leffy », avec une conscience fonctionnelle
 
 Un cerveau artificiel **à impulsions** (SNN) écrit en Rust **sans aucune dépendance** :
-**250 000 neurones, 300 millions de synapses**, environ **3 500 faits** (culture générale,
-informatique et cloud, moteurs, dictionnaire, Wikidata), **12 extraits de romans du domaine public**
-en mémoire de lecture, un persona (Leffy), un **banc d'essai** complet, et un budget mémoire de **5 Go**.
+**100 000 neurones et 30 millions de synapses** par défaut (réglage économe : **≤ 8 Go de RAM**,
+réponse visée **< 155 ms** sur un CPU récent), environ **38 000 fiches** (culture générale, informatique
+et cloud, moteurs, dictionnaire, Wikidata, conversation), **12 extraits de romans du domaine public**
+en mémoire de lecture, un persona (Leffy), une **conscience fonctionnelle** (v4) et un **banc d'essai** complet.
 
 Il retient une nouveauté en **un seul exemple**, la consolide **en dormant**, **n'oublie pas**
 l'ancien savoir, **cite ce qu'il a lu**, et face à l'inconnu il **suppose par analogie** (en le disant)
@@ -27,17 +28,66 @@ connue. `/bien` transforme une supposition juste en vrai souvenir.
 
 **Prudence** (`--prudence 0..1`, défaut 0,5) : 0 = il suppose dès qu'une analogie existe, 1 = jamais.
 
+### Nouveau en v4 : conscience fonctionnelle et réflexion
+
+La v4 n'a **pas** de conscience au sens d'une expérience vécue (personne ne sait la créer ni la
+mesurer). Elle imite quatre **mécanismes** que les neurosciences associent à la conscience, et le banc
+d'essai mesure s'ils améliorent l'apprentissage et le raisonnement (voir § 5 bis). Code : `src/conscience.rs`.
+
+| Mécanisme | Théorie | Ce que fait Leffy |
+|---|---|---|
+| **Espace de travail global** | Baars, Dehaene | cortex, hippocampe, lecture et supposition proposent chacun une réponse ; elles entrent en compétition (softmax), et une seule « s'allume » (*ignition*) si elle est fiable **et** dominante. Deux pistes fortes qui se contredisent : pas d'ignition, il doute. |
+| **Modèle de soi / métacognition** | théories d'ordre supérieur | pour chaque module, une régression logistique estime « ai-je raison ? » à partir de son état interne (confiance brute, accord entre modules, vérification, substitution d'un mot rare, compétence dans la catégorie…). Elle remplace les seuils fixes de la v3 et apprend **pendant le sommeil** en s'auto-évaluant, et grâce à `/bien` et `/corriger`. |
+| **Attention → apprentissage** | neuromodulation (acétylcholine, dopamine) | pendant le sommeil, à budget de calcul **égal**, les souvenirs surprenants (que le cortex prédit mal) sont rejoués davantage ; un fait nouveau et surprenant laisse une trace plus forte. |
+| **Réflexion** | parole intérieure | sans ignition, jusqu'à 3 cycles internes : il se **reformule** la question (sans politesses ni tics), cherche par **mots-clés**, fait **vérifier** chaque piste par le cortex, puis relance la compétition. Pendant le sommeil, il cherche aussi ses **contradictions**. |
+
+Équations principales :
+
+$$\hat p_m = \sigma(W_m \cdot x), \qquad w_i = \frac{e^{\beta\,\mathrm{logit}\,\hat p_i}}{\sum_j e^{\beta\,\mathrm{logit}\,\hat p_j}}, \qquad \text{ignition} \iff \hat p_{g} \ge \theta \ \text{et}\ w_{g} > \tfrac12$$
+
+avec θ = 0,35 + 0,3 × prudence et β = 2. La métacognition apprend par descente de gradient sur
+la log-vraisemblance, la surprise sur soi est ε = |y − p̂|, et la saillance d'un souvenir vaut
+1 − min p(bon mot) selon le cortex.
+
+**Auto-évaluation (sommeil)** : Leffy se pose trois sortes de questions sur ses propres souvenirs :
+exactes, abîmées ou dites « à l'oral » (« dis-moi, … », un mot fréquent en moins), et des **faux voisins**
+(le mot rare remplacé par celui d'un autre souvenir : « Quelle est la capitale du Japon ? » posée
+à partir du souvenir sur l'Espagne, où répondre « Madrid » serait faux). Il observe ce que proposent
+ses modules et apprend **quand se fier à chacun**.
+
+Commandes : `/pourquoi` (ou « pourquoi ? ») décrit l'état interne **réel** de la dernière réponse,
+`/conscience` affiche le modèle de soi, `/contradictions` liste les contradictions trouvées.
+Option `--sans-conscience` pour revenir au comportement de la v3, `--reflexion K` pour le nombre de cycles.
+
+
+## Historique des versions : ce que chaque version a amélioré
+
+| Version | Problème de la version précédente | Amélioration |
+|---|---|---|
+| **v1** | — | Premier cerveau à impulsions en Rust : neurones LIF (seuil adaptatif, période réfractaire, loi de Dale 80/20), réservoir fixe à propagation événementielle, **cortex** de lecture (règle locale), **hippocampe** qui retient en un exemple, **sommeil** (rejeu) pour consolider, discussion en terminal. Quelques centaines de questions simples. |
+| **v2** | Trop petit, trop peu de savoir | Architecture refondue pour **100 000 neurones / 100 M synapses**, normalisation 1/√K et homéostasie, codes creux k-WTA (traces rapide, lente, contexte), ~900 faits de culture générale, README scientifique. |
+| **v3** | Mémoire trop gourmande, pas de mesure, pas de personnalité | Synapses compactes (**5 octets** : cible + poids u8 avec table), population de lecture, **250 000 neurones / 300 M synapses dans 4–5 Go**. Persona **Leffy**. Format **JSONL normalisé** et sourcé, scripts **Wikidata** (CC0), dictionnaire, textes du domaine public. **Banc d'essai** (exactitude, macro, F1, abstention, calibration, un essai, oubli, énergie). **Supposition par analogie**, prudence, **mémoire de lecture** (citations), sieste rapide, `/kill`, `/stop`, `/genSentance`. Ensuite : jeu de données porté à **2 Mo par fichier** (reformulations, sans mention d'IA externe), **ajustement automatique au budget RAM**, barre de progression des états du tissu. |
+| **v4** | Seuils de décision fixés à la main ; aucune idée de sa propre fiabilité ; aucun moyen d'expliquer ses réponses ; naissance silencieuse pendant des heures sur un gros cerveau | **Conscience fonctionnelle** (`src/conscience.rs`) : espace de travail global (compétition et *ignition*), **modèle de soi** qui apprend quand se fier à chaque module (auto-évaluation pendant le sommeil, `/bien`, `/corriger`), attention qui module le rejeu, **réflexion** en plusieurs cycles (reformulation, mots-clés, vérification), distinction **familiarité / souvenir précis**. Introspection : `/pourquoi`, `/conscience`, `/contradictions`. **Mesuré** : généralisation 35 % → 55 %, erreurs affirmées 3,1 % → 2,4 %, calibration ×4 (§ 5 bis). Progression **en %** pendant les époques et l'auto-test, auto-test **par échantillon** (≈ 12× plus rapide sur un gros cerveau). Nouveaux réglages par défaut **économes** : 100 000 neurones, 30 M synapses, lecture 12 000, budget 8 Go. |
+
 ---
 
-## 1. Démarrage (MacBook Pro M4 Pro)
+## 1. Démarrage (MacBook Pro M4 Pro, PC Windows ou Linux)
 
 ```bash
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh   # une seule fois
-cd snn-cerveau-v3
+cd snn-cerveau-v4
 cargo run --release              # 1er lancement : naissance + entraînement, puis discussion
 ```
 
-Le cerveau entraîné est sauvegardé dans `cerveau.snn` et rechargé aux lancements suivants.
+Le cerveau entraîné est sauvegardé dans `cerveau.snn` et rechargé aux lancements suivants (quelques
+secondes) : les tailles choisies à la naissance y sont enregistrées.
+
+**Durée de la première naissance** avec les réglages par défaut et les 14 Mo de données (estimation pour un
+MacBook Pro M4 Pro, à partir des temps mesurés en v3 sur la même machine) : environ **10 à 20 min** de calcul des
+états du tissu, puis **environ 1 h à 1 h 15 par cycle de sommeil** (8 époques ; en général 2 à 3 cycles), puis
+quelques minutes d'auto-évaluation. Comptez **2 h 30 à 4 h** en tout, une seule fois ; la progression
+s'affiche en %. Pour aller plus vite : `--epoques 4` (≈ deux fois moins de temps de sommeil), ou
+`--lecture 8000` (cortex plus léger).
 L'interface est en **ligne de commande** (Terminal) :
 
 ```
@@ -54,14 +104,17 @@ snn > Je m'appelle Leffy.
 | Option | Rôle | Défaut |
 |---|---|---|
 | `--reinit` | repartir d'un cerveau neuf | — |
-| `--neurones N` | taille du tissu | 250 000 |
-| `--synapses K` | synapses par neurone | 1 200 |
-| `--lecture N` | neurones de projection lus par le cortex | 32 000 |
+| `--neurones N` | taille du tissu | 100 000 |
+| `--synapses K` | synapses **par neurone** (total = neurones × K) | 300 (→ 30 M) |
+| `--lecture N` | neurones de projection lus par le cortex (réduit automatiquement si `--ram` est dépassé) | 12 000 |
 | `--activite PCT` | activité cible de l'homéostasie (ex. `--activite 6`) | 4 % |
 | `--prudence P` | 0 = suppose souvent, 1 = ne suppose jamais | 0,5 |
 | `--k-adaptatif` | le nombre de neurones lus par le cortex suit l'activité (4 % → 1,25 % lus, 6 % → 1,9 %…) | fixe |
 | `--bench-rapide` | banc d'essai sans balayage de prudence ni apprentissage continu | — |
-| `--ram GO` | budget mémoire (alerte si dépassé) | 5 |
+| `--ram GO` | budget mémoire | 8 |
+| `--sans-conscience` | comportement de la v3 (règles fixes) | — |
+| `--reflexion K` | cycles de réflexion maximum | 3 |
+| `--auto-eval N` | questions d'auto-évaluation par sommeil | 300 |
 | `--epoques N` | époques de sommeil à la naissance | 8 |
 | `--threads N` | cœurs utilisés | tous |
 | `--eval` | restitution de tous les souvenirs | — |
@@ -81,15 +134,21 @@ modes. Seule l'erreur d'apprentissage après le premier sommeil bouge un peu : e
 (0,197), plus haute à 2 % (0,213) et à 10 % (0,203 fixe, 0,215 adaptatif). L'énergie, elle, grimpe avec l'activité.
 L'optimum pratique est donc vers **4 %** (valeur par défaut). Une seule graine : à confirmer avec plusieurs graines.
 
-### Conseil de taille
+### Conseil de taille : le compromis mémoire / CPU
 
 La taille du tissu **n'améliore pas les réponses** (voir le balayage ci-dessus et le banc d'essai : la
-mémorisation est de 100 % dès 20 000 neurones). Elle coûte en revanche du temps et de la RAM. Pour un cerveau
-environ 5 fois plus rapide, qui garde plus de RAM pour le vocabulaire :
+mémorisation est de 100 % dès 20 000 neurones). Elle coûte en revanche du temps : **le temps de réponse est
+proportionnel au nombre de synapses**, car le tissu est simulé pour chaque mot. La mémoire, elle, part surtout
+dans le **cortex** (neurones de lecture × vocabulaire).
 
-```bash
-cargo run --release -- --reinit --neurones 100000 --synapses 600
-```
+| Réglage | Synapses | RAM estimée (14 Mo de données) | Réponse (M4 Pro, estimation) |
+|---|---|---|---|
+| **Défaut v4** : `--neurones 100000 --synapses 300 --lecture 12000` | 30 M | ≈ 4,7 Go | ≈ 50–120 ms |
+| Plus léger (CPU modeste) : `--synapses 200 --lecture 8000` | 20 M | ≈ 3,2 Go | plus rapide |
+| Ancien défaut v3 : `--neurones 250000 --synapses 1200` | 300 M | ≈ 4,7 Go (lecture réduite à 8 500) | 0,4–1,7 s |
+
+Vérifiez sur votre machine avec `cargo run --release -- --bench-rapide` (ligne « Latence moyenne / p95 »).
+Si elle dépasse 155 ms : `--reinit --synapses 200`, ou `--reflexion 2` sans tout réentraîner.
 
 ### Ajouter les nouvelles données sans tout réentraîner
 
@@ -100,14 +159,14 @@ toi > /lire donnees/25-informatique.jsonl
 
 Seules les fiches nouvelles ou modifiées sont apprises, suivies d'un sommeil complet.
 
-### Où va la mémoire ? (budget 5 Go)
+### Où va la mémoire ? (budget 8 Go)
 
-| Poste | Formule | Valeur par défaut |
+| Poste | Formule | Valeur par défaut (14 Mo de données) |
 |---|---|---|
-| Synapses | n × K × 5 octets (cible u32 + poids u8) | 300 M → **1,5 Go** |
-| Cortex | (3 × lecture + 1) × vocabulaire × 4 octets | ≈ 98 Mo par tranche de 256 mots → ~1,8 Go pour 4 500 mots |
-| Cache du sommeil | jetons × (3k + 1) × 8 octets | ≈ 0,3 Go |
-| **Total** | | **≈ 3,6 Go** (place pour ~3 500 mots en plus) |
+| Synapses | n × K × 5 octets (cible u32 + poids u8) | 30 M → **0,15 Go** |
+| Cortex | (3 × lecture + 1) × vocabulaire × 4 octets | 36 001 × 20 250 mots → **≈ 2,9 Go** |
+| Cache du sommeil | jetons × (3k + 1) × 8 octets, k = lecture / 80 | 453 000 × 451 → **≈ 1,6 Go** |
+| **Total** | | **≈ 4,7 Go** |
 
 **Activité 4 % ou 6 % ?** Testé sur un petit cerveau (20 k neurones) : l'homéostasie converge
 (3,9 % et 5,9 %), et la mémorisation, la généralisation et l'abstention sont **identiques**. Seul le
@@ -195,11 +254,11 @@ python3 outils/construire_dataset.py     # assemblage, dédoublonnage, reformula
 `--sans-reformulations` garde seulement les fiches de base. Une section Wikidata qui dépasse le délai du
 serveur est ignorée : relancez simplement.
 
-> ⚠️ **14 Mo de données, c'est ≈ 450 000 jetons** : avec le tissu par défaut (250 000 neurones,
+> ⚠️ **14 Mo de données, c'est ≈ 450 000 jetons** : avec l'ancien tissu de la v3 (250 000 neurones,
 > `--lecture 32000`), le cortex (≈ 7,9 Go) et le cache des états du tissu (≈ 4,3 Go) dépassent largement le budget, et la naissance prend plusieurs heures.
-> Pour ce jeu de données, préférez :
-> `cargo run --release -- --reinit --neurones 100000 --synapses 600 --lecture 8000 --ram 8`
-> (≈ 3,4 Go estimés : le cortex, 20 000 mots × 24 000 entrées, en est le plus gros poste).
+> Les réglages par défaut de la v4 (100 000 neurones, 30 M synapses, lecture 12 000, 8 Go) sont
+> calibrés pour ce jeu de données (≈ 4,7 Go estimés ; le cortex, 20 000 mots × 36 000 entrées, en est
+> le plus gros poste).
 > Si l'estimation dépasse `--ram`, la naissance **réduit automatiquement** la population de lecture
 > pour tenir dans le budget (sauf si `--lecture` est imposé), et une barre de progression indique le
 > temps restant pendant le calcul des états du tissu.
@@ -293,6 +352,63 @@ reformulations vient de la mémoire associative. Piste d'amélioration immédiat
 (noms propres) de la question correspondent tous avant d'accepter un rappel.
 
 ---
+
+## 5 bis. La conscience améliore-t-elle l'apprentissage et le raisonnement ? (mesuré)
+
+Expérience : `outils/comparer_conscience.sh 300 --neurones 30000 --synapses 500 --lecture 8000`.
+Même graine, même tissu, mêmes 2 393 fiches (300 par fichier + questions hors-connaissance),
+banc d'essai complet, une fois avec `--sans-conscience` (règles fixes de la v3), une fois avec la conscience.
+Machine de test à 2 cœurs.
+
+Cerveau : 30000 neurones, 15000000 synapses, lecture 8000, 2120 souvenirs, vocabulaire 4590 mots.
+
+| Mesure | Sans conscience (v3) | Avec conscience (v4) | |
+|---|---|---|---|
+| Mémorisation | 100.0 % | 99.8 % | = |
+| Généralisation (questions jamais vues) | 35.2 % | 55.3 % | ✅ |
+| Généralisation : précision quand il répond | 84.7 % | 98.5 % | ✅ |
+| Généralisation : F1 mots | 0.378 | 0.555 | ✅ |
+| Hors-connaissance : affirmations fausses | 3.1 % | 2.4 % | ✅ |
+| Apprentissage en un essai | 100.0 % | 100.0 % | = |
+| Rappel après sommeil | 100.0 % | 100.0 % | = |
+| Oubli de l'ancien savoir (points) | 0.0 % | 0.0 % | = |
+| Calibration : ECE toutes sources | 0.098 | 0.023 | ✅ |
+| Métacognition : AUROC | 0.958 | 0.883 | |
+| Latence moyenne (ms) | 100 | 136 | ⚠️ |
+
+**Réflexion (v4)** : 35.5 % des questions ont demandé réflexion (1.70 cycles en moyenne) ; 15 résolues par la réflexion, dont 9 justes. Généralisation sans réflexion 53.8 % → avec 55.3 % ; affirmations fausses hors-connaissance 2.4 % → 2.4 %.
+
+Courbe d'apprentissage (sans conscience), consolidés par cycle de sommeil : 100 % → 100 % (401040 jetons rejoués)
+
+Courbe d'apprentissage (avec conscience), consolidés par cycle de sommeil : 100 % → 100 % (401608 jetons rejoués)
+
+
+**Lecture honnête des résultats**
+
+- **Raisonnement face aux questions jamais vues : nettement meilleur.** 55 % de bonnes réponses contre 35 %,
+  avec 98,5 % de précision quand il répond. Mais sur ces 55 %, environ 37 points sont des réponses
+  données comme **hypothèses** (« je ne suis pas sûr, mais je dirais… ») : il les propose sans les affirmer.
+  Il affirme donc moins souvent que la v3, et il affirme mieux.
+- **Moins d'erreurs présentées comme sûres** sur l'inconnu (2,4 % contre 3,1 %) et une **confiance bien mieux
+  calibrée** (ECE divisée par 4) : quand il annonce 80 %, il a raison environ 80 % du temps.
+- **Métacognition (AUROC) un peu plus basse** (0,88 contre 0,96). La v4 répond à beaucoup plus de questions
+  difficiles, et trier le vrai du faux y est plus dur ; la v3 ne répondait qu'aux cas faciles.
+- **Réflexion : petit gain** (+1,5 point de généralisation, sans erreur affirmée en plus) ; 35 % des questions
+  la déclenchent.
+- **Apprentissage en un essai, consolidation et oubli : identiques** (100 %, 100 %, 0). Sur ce petit jeu,
+  les deux versions consolident tout dès le premier sommeil : l'avantage de l'attention (rejouer ce qui surprend)
+  n'a pas pu se voir. Il faudrait un jeu où la consolidation est difficile (moins d'époques, plus de faits).
+- **Coût** : réponses environ 35 % plus lentes (la réflexion), et une auto-évaluation à chaque sommeil
+  (`--auto-eval N`, 300 questions par défaut).
+
+**Ce qui a dû être corrigé pendant l'expérience (utile pour une thèse).** Une première version de la v4 affirmait
+14 à 35 % de réponses fausses sur l'inconnu. Elle avait appris, en s'auto-évaluant, qu'un souvenir « à 75 %
+ressemblant » est souvent juste. C'est vrai pour une reformulation, mais faux pour une question sur le
+**même sujet avec une autre relation** (« Qui a réalisé ce film ? » contre « Quel prix a reçu ce film ? »).
+Ses exercices ne contenaient pas assez de ces pièges : c'est un problème de **distribution des
+auto-évaluations**. La solution retenue reprend la distinction **familiarité / souvenir précis** des
+neurosciences : un souvenir seulement familier qui gagne la compétition est proposé comme hypothèse,
+pas affirmé.
 
 ## 6. Architecture
 

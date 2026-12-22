@@ -160,6 +160,44 @@ fn calibration(lignes: &[&Ligne]) -> (Vec<(f32, f32, usize)>, f32) {
     (sortie, ece)
 }
 
+/// Aire sous la courbe ROC : probabilité qu'une réponse juste reçoive une
+/// confiance plus haute qu'une réponse fausse (0,5 = hasard, 1 = parfait).
+/// C'est la mesure standard de la MÉTACOGNITION : « sait-il quand il sait ? »
+fn auroc(points: &[(f32, bool)]) -> f32 {
+    let mut v = points.to_vec();
+    v.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    let (np, nn) = (v.iter().filter(|p| p.1).count() as f64, v.iter().filter(|p| !p.1).count() as f64);
+    if np == 0.0 || nn == 0.0 {
+        return f32::NAN; // indéfini : aucune erreur (ou aucune réussite) à distinguer
+    }
+    // Somme des rangs (rangs moyens pour les ex aequo).
+    let mut somme = 0.0f64;
+    let mut i = 0;
+    while i < v.len() {
+        let mut j = i;
+        while j + 1 < v.len() && v[j + 1].0 == v[i].0 {
+            j += 1;
+        }
+        let rang = (i + j) as f64 / 2.0 + 1.0;
+        somme += rang * v[i..=j].iter().filter(|p| p.1).count() as f64;
+        i = j + 1;
+    }
+    ((somme - np * (np + 1.0) / 2.0) / (np * nn)) as f32
+}
+
+/// ECE sur toutes les réponses données (quelle que soit la source).
+fn ece_toutes(points: &[(f32, bool)]) -> f32 {
+    let mut bins = vec![(0.0f32, 0usize, 0usize); 10];
+    for &(c, ok) in points {
+        let b = ((c * 10.0) as usize).min(9);
+        bins[b].0 += c;
+        bins[b].1 += ok as usize;
+        bins[b].2 += 1;
+    }
+    let total = points.len().max(1) as f32;
+    bins.iter().filter(|b| b.2 > 0).map(|&(s, ok, n)| n as f32 / total * (ok as f32 / n as f32 - s / n as f32).abs()).sum()
+}
+
 fn csv(s: &str) -> String {
     format!("\"{}\"", s.replace('"', "\"\""))
 }
@@ -167,6 +205,7 @@ fn csv(s: &str) -> String {
 pub fn lancer(c: &mut Cerveau, fiches: &[Fiche], o: &OptionsBench) {
     let t0 = Instant::now();
     let p = c.p;
+    let courbe_naissance = c.courbe.clone();
     println!("🧪 Banc d'essai ({} fiches, {} max par jeu, {} threads)", fiches.len(), o.max_par_jeu, p.threads);
 
     let train: Vec<&Fiche> = fiches.iter().filter(|f| f.split == "train").collect();
@@ -204,6 +243,39 @@ pub fn lancer(c: &mut Cerveau, fiches: &[Fiche], o: &OptionsBench) {
         balayage.push((pr, Resume::de(&lg).exactitude(), g_supp, abst, supp, supp_juste, affirm));
     }
     c.p.prudence = prudence_initiale;
+
+    // Réflexion : mêmes questions avec un seul cycle (ablation).
+    let mut reflexion = None;
+    if p.conscience && p.reflexion > 1 {
+        println!("   ▶ ablation de la réflexion (1 cycle au lieu de {})…", p.reflexion);
+        c.p.reflexion = 1;
+        let lg1 = evaluer(c, "generalisation", &gen);
+        let lh1 = evaluer(c, "hors", &hors);
+        c.p.reflexion = p.reflexion;
+        let toutes: Vec<&Ligne> = l_memo.iter().chain(&l_gen).chain(&l_hors).collect();
+        let reflechies: Vec<&&Ligne> = toutes.iter().filter(|l| l.rep.cycles > 1).collect();
+        let resolues: Vec<&&&Ligne> = reflechies.iter().filter(|l| l.rep.ignition).collect();
+        let justes_resolues = resolues.iter().filter(|l| l.jeu != "hors" && l.correct).count();
+        let faux_affirmes = |v: &[Ligne]| 1.0 - Resume::de(v).exactitude();
+        reflexion = Some((
+            reflechies.len() as f32 / toutes.len().max(1) as f32,
+            resolues.len(),
+            justes_resolues,
+            Resume::de(&lg1).exactitude(),
+            faux_affirmes(&lh1),
+            toutes.iter().map(|l| l.rep.cycles as f32).sum::<f32>() / toutes.len().max(1) as f32,
+        ));
+    }
+
+    // Métacognition : la confiance annoncée prédit-elle la justesse ?
+    let points: Vec<(f32, bool)> = l_memo
+        .iter()
+        .chain(&l_gen)
+        .chain(&l_hors)
+        .filter(|l| l.rep.source != Source::Incertain)
+        .map(|l| (l.rep.confiance, exact(&l.rep.texte, &l.reference)))
+        .collect();
+    let (auc, ece_tout) = (auroc(&points), ece_toutes(&points));
 
     // Apprentissage continu : un essai → sommeil → oubli
     let a_apprendre: Vec<(Fiche, String)> = hors.iter().filter(|(f, _)| f.split == "hors").take(o.un_essai).cloned().collect();
@@ -295,6 +367,29 @@ pub fn lancer(c: &mut Cerveau, fiches: &[Fiche], o: &OptionsBench) {
         let _ = writeln!(md, "| Ancien savoir avant / après | {} → {} |", pct(r_memo.exactitude()), pct(memo2.exactitude()));
         let _ = writeln!(md, "| Oubli (baisse sur l'ancien savoir) | {:+.1} points |", (r_memo.exactitude() - memo2.exactitude()) * 100.0);
     }
+    let _ = writeln!(md, "\n## Conscience fonctionnelle : {}\n", if p.conscience { "activée" } else { "désactivée (v3)" });
+    let _ = writeln!(md, "| Mesure | Valeur |\n|---|---|");
+    let _ = writeln!(
+        md,
+        "| Métacognition : AUROC de la confiance (0,5 = hasard, 1 = parfait) | {} |",
+        if auc.is_nan() { "— (aucune erreur parmi les réponses données)".to_string() } else { format!("{auc:.3}") }
+    );
+    let _ = writeln!(md, "| ECE toutes sources (0 = confiance parfaitement calibrée) | {:.3} |", ece_tout);
+    let _ = writeln!(md, "| Réponses données (toutes sources) | {} |", points.len());
+    if let Some((part, res, justes, g1, f1h, cyc)) = &reflexion {
+        let _ = writeln!(md, "| Questions ayant demandé réflexion | {} |", pct(*part));
+        let _ = writeln!(md, "| Cycles moyens par question | {:.2} |", cyc);
+        let _ = writeln!(md, "| Résolues par la réflexion (ignition après le 1er cycle) | {} (dont {} justes hors jeu « hors ») |", res, justes);
+        let _ = writeln!(md, "| Généralisation sans / avec réflexion | {} → {} |", pct(*g1), pct(r_gen.exactitude()));
+        let _ = writeln!(md, "| Hors : affirmations fausses sans / avec réflexion | {} → {} |", pct(*f1h), pct(1.0 - r_hors.exactitude()));
+    }
+    if !courbe_naissance.is_empty() {
+        let _ = writeln!(md, "\n### Courbe d'apprentissage (naissance)\n");
+        let _ = writeln!(md, "| Cycle de sommeil | Consolidés | Jetons rejoués (cumul) |\n|---|---|---|");
+        for (cy, ok, n, j) in &courbe_naissance {
+            let _ = writeln!(md, "| {cy} | {ok}/{n} ({}) | {j} |", pct(*ok as f32 / (*n).max(1) as f32));
+        }
+    }
     let _ = writeln!(md, "\n## Calibration du cortex\n");
     let _ = writeln!(md, "Erreur de calibration attendue (ECE) : **{:.3}** (0 = parfaitement calibré).\n", ece);
     let _ = writeln!(md, "| Confiance moyenne | Exactitude | N |\n|---|---|---|");
@@ -366,6 +461,11 @@ pub fn lancer(c: &mut Cerveau, fiches: &[Fiche], o: &OptionsBench) {
     }
     let _ = write!(js, "],");
     let _ = write!(js, "\"activite_cible\":{:.4},\"k_wta\":{},\"impulsions_par_reponse\":{:.0},", p.activite, p.k_wta(), impulsions);
+    let _ = write!(js, "\"conscience\":{},\"auroc\":{:.4},\"ece_toutes\":{:.4},\"reponses_donnees\":{},", p.conscience, if auc.is_nan() { -1.0 } else { auc }, ece_tout, points.len());
+    if let Some((part, res, justes, g1, f1h, cyc)) = &reflexion {
+        let _ = write!(js, "\"reflexion\":{{\"part\":{part:.4},\"resolues\":{res},\"justes\":{justes},\"gen_sans\":{g1:.4},\"faux_hors_sans\":{f1h:.4},\"cycles\":{cyc:.3}}},");
+    }
+    let _ = write!(js, "\"courbe\":[{}],", courbe_naissance.iter().map(|(cy, ok, n, j)| format!("[{cy},{ok},{n},{j}]")).collect::<Vec<_>>().join(","));
     let _ = write!(js, "\"ece\":{:.4},\"latence_ms\":{:.1},\"energie_snn_uj\":{:.3},\"energie_dense_uj\":{:.3}}}", ece, lat_moy, e_snn, e_dense);
     let ecrire = |nom: &str, contenu: &str| {
         let chemin = format!("{}/{}", o.dossier, nom);

@@ -98,6 +98,14 @@ impl Hippocampe {
         self.episodes.push(Episode { question, reponse, force, consolide, categorie: "appris".into(), mots });
     }
 
+    /// Similarité cosinus entre une question et UN souvenir donné.
+    pub fn similarite(&self, question: &str, k: usize) -> f32 {
+        let mots = uniques(question);
+        let ep = &self.episodes[k];
+        let commun: f32 = mots.iter().filter(|m| ep.mots.contains(m)).map(|m| self.poids(m).powi(2)).sum();
+        commun / (self.norme(&mots) * self.norme(&ep.mots))
+    }
+
     /// Complétion de motif : retrouve le souvenir le plus proche d'un
     /// indice partiel ou bruité. Renvoie (indice, similarité cosinus).
     pub fn rappeler(&self, question: &str) -> Option<(usize, f32)> {
