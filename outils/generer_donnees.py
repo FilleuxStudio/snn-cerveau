@@ -104,6 +104,25 @@ p(ID, "comment tu apprends ?", "je retiens une chose dès la première fois, pui
 p(ID, "tu dors ?", "oui, et le sommeil m'aide à ranger mes souvenirs.", "tu dors la nuit ?")
 p(ID, "pourquoi tu dors ?", "pendant le sommeil, je rejoue mes souvenirs pour mieux les retenir.")
 
+
+# --- Capacités de Leffy (questions réelles posées lors des essais)
+for q, r, *v in [
+    ("que sais-tu faire ?", "je réponds à des questions, j'apprends ce que tu m'apprends et je cite les livres que j'ai lus.", "tu sais faire quoi ?", "quelles sont tes capacités ?"),
+    ("tu peux faire des actions ?", "non, je ne peux pas agir sur ton ordinateur : je peux seulement discuter, apprendre et me souvenir.", "tu peux agir ?", "tu peux faire des choses ?"),
+    ("tu peux aller sur internet ?", "non, je n'ai pas accès à internet : je ne connais que ce qu'on m'a appris.", "tu as internet ?"),
+    ("tu peux voir ?", "non, je n'ai pas d'yeux : je lis seulement ce que tu écris."),
+    ("tu peux m'entendre ?", "non, je lis seulement ce que tu tapes au clavier."),
+    ("tu sais calculer ?", "un peu : je connais les tables de multiplication et quelques additions, mais je ne calcule pas comme une calculatrice.", "tu sais compter ?"),
+    ("tu te souviens de moi ?", "je me souviens de ce que tu m'as appris, mais pas de qui tu es."),
+    ("tu as une mémoire ?", "oui : une mémoire rapide pour les nouveautés, et une mémoire lente que je consolide en dormant."),
+    ("tu peux oublier ?", "je fais tout pour ne pas oublier : je rejoue mes anciens souvenirs pendant le sommeil."),
+    ("tu as lu des livres ?", "oui, des extraits de romans comme Madame Bovary, Le Rouge et le Noir ou Notre-Dame de Paris.", "tu lis des livres ?"),
+    ("qui t'a créé ?", "un réseau de neurones à impulsions écrit en Rust avec l'aide de Claude, l'assistant d'Anthropic.", "qui t'a fabriqué ?"),
+    ("tu es écrit en quel langage ?", "je suis écrit en Rust.", "tu es codé en quoi ?"),
+    ("tu tournes sur quel ordinateur ?", "je tourne sur ton ordinateur, sans carte graphique ni internet."),
+]:
+    p(ID, q, r, *v)
+
 GO = "goûts"
 p(GO, "quelle est ta passion ?", "ma passion, ce sont les véhicules et les moteurs thermiques.", "c'est quoi ta passion ?", "ta passion ?")
 p(GO, "qu'est-ce que tu aimes ?", "j'aime la mécanique, les maths, l'informatique et passer du temps avec mes amis.", "tu aimes quoi ?")
@@ -796,6 +815,50 @@ for q, r in [
     ("qu'est-ce qu'un LSTM ?", "le LSTM est un réseau récurrent à mémoire longue, inventé en 1997."),
     ("qu'est-ce qu'une puce neuromorphique ?", "c'est une puce qui imite le fonctionnement des neurones à impulsions, comme Loihi d'Intel."),
 ]: inf(IA_, q, r)
+
+# --- Numérique du quotidien
+NUM = "numérique"
+for q, r in [
+    ("qu'est-ce qu'un PC ?", "un PC, ou ordinateur personnel, est un ordinateur conçu pour une personne."),
+    ("qu'est-ce qu'un ordinateur portable ?", "c'est un ordinateur avec écran, clavier et batterie intégrés, qu'on peut transporter."),
+    ("qu'est-ce qu'un smartphone ?", "un smartphone est un téléphone mobile qui fonctionne comme un petit ordinateur."),
+    ("qu'est-ce qu'une tablette ?", "une tablette est un ordinateur plat et tactile, sans clavier physique."),
+    ("qu'est-ce que le Wi-Fi ?", "le Wi-Fi est une technologie de réseau sans fil pour se connecter à internet."),
+    ("qu'est-ce que le Bluetooth ?", "le Bluetooth relie sans fil des appareils proches, comme un casque et un téléphone."),
+    ("qu'est-ce qu'une clé USB ?", "une clé USB est un petit support de stockage qu'on branche sur un port USB."),
+    ("quelle est la différence entre matériel et logiciel ?", "le matériel est la partie physique de l'ordinateur, le logiciel ce sont les programmes."),
+    ("qu'est-ce qu'une application ?", "une application est un programme qu'on utilise sur un ordinateur ou un téléphone."),
+    ("qu'est-ce qu'un navigateur web ?", "un navigateur web, comme Firefox, Chrome ou Safari, sert à afficher les sites internet."),
+    ("qu'est-ce qu'un moteur de recherche ?", "un moteur de recherche, comme Google, trouve des pages web à partir de mots-clés."),
+    ("qu'est-ce qu'un réseau social ?", "un réseau social est un site où l'on partage des messages, des photos et des vidéos avec d'autres."),
+    ("qu'est-ce qu'un e-mail ?", "un e-mail, ou courriel, est un message envoyé par internet."),
+    ("qu'est-ce que le streaming ?", "le streaming permet de regarder ou d'écouter un contenu en ligne sans le télécharger entièrement."),
+    ("qu'est-ce qu'une mise à jour ?", "une mise à jour corrige ou améliore un logiciel."),
+    ("qu'est-ce que YouTube ?", "YouTube est un site de partage de vidéos, qui appartient à Google."),
+    ("qui a créé YouTube ?", "Chad Hurley, Steve Chen et Jawed Karim ont créé YouTube en 2005."),
+    ("qu'est-ce que Google ?", "Google est une entreprise américaine connue pour son moteur de recherche."),
+    ("qui a fondé Google ?", "Larry Page et Sergey Brin ont fondé Google en 1998."),
+    ("qu'est-ce que Wikipédia ?", "Wikipédia est une encyclopédie en ligne, libre et écrite par des bénévoles."),
+    ("qui a créé Wikipédia ?", "Jimmy Wales et Larry Sanger ont lancé Wikipédia en 2001."),
+    ("qui a fondé Apple ?", "Steve Jobs, Steve Wozniak et Ronald Wayne ont fondé Apple en 1976."),
+    ("qui a fondé Microsoft ?", "Bill Gates et Paul Allen ont fondé Microsoft en 1975."),
+    ("qui a fondé Amazon ?", "Jeff Bezos a fondé Amazon en 1994."),
+    ("quand est sorti le premier iPhone ?", "le premier iPhone est sorti en 2007."),
+    ("qu'est-ce qu'Android ?", "Android est le système d'exploitation pour téléphones développé par Google."),
+    ("qu'est-ce que Netflix ?", "Netflix est un service de streaming de films et de séries."),
+    ("qu'est-ce que Spotify ?", "Spotify est un service suédois de streaming musical, lancé en 2008."),
+    ("qu'est-ce que ChatGPT ?", "ChatGPT est un assistant conversationnel d'intelligence artificielle créé par OpenAI."),
+    ("qu'est-ce que Claude ?", "Claude est un assistant d'intelligence artificielle créé par Anthropic."),
+    ("qu'est-ce qu'un clavier ?", "le clavier sert à taper du texte et des commandes."),
+    ("qu'est-ce qu'une souris d'ordinateur ?", "la souris sert à déplacer le pointeur et à cliquer à l'écran."),
+    ("qu'est-ce qu'une imprimante ?", "une imprimante reproduit sur papier des documents de l'ordinateur."),
+    ("qu'est-ce que télécharger ?", "télécharger, c'est copier un fichier depuis internet vers son appareil."),
+]:
+    inf(NUM, q, r)
+inf(NUM, "qui a fondé Facebook ?", "Mark Zuckerberg et des camarades de Harvard ont fondé Facebook en 2004.", split="hors")
+for a, b in [(2,2),(3,4),(5,5),(10,5)]:
+    inf("mathématiques", f"calcule {a} plus {b}", f"{a} plus {b} font {a+b}.", f"{a}+{b} ?", f"calcul {a} + {b}")
+
 inf(GEN, "qu'est-ce qu'un FPGA ?", "un FPGA est une puce dont on peut reprogrammer les circuits.", split="hors")
 inf(CLO, "qu'est-ce que l'edge computing ?", "c'est traiter les données au plus près de l'endroit où elles sont produites, plutôt que dans un data center lointain.", split="hors")
 inf(PRO, "qui a créé le langage Rust ?", "Graydon Hoare l'a créé, puis Mozilla l'a développé.", split="hors")

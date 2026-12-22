@@ -18,6 +18,9 @@ pub struct Params {
     pub activite: f32,
     /// Prudence : 0 = suppose dès qu'une analogie existe, 1 = ne suppose jamais.
     pub prudence: f32,
+    /// Lecture adaptative : le nombre de neurones lus suit l'activité cible
+    /// (sinon il est fixé à 1,25 % de la population de projection).
+    pub k_adaptatif: bool,
 }
 
 impl Default for Params {
@@ -31,6 +34,7 @@ impl Default for Params {
             ram_max_go: 5.0,
             activite: 0.04,
             prudence: 0.5,
+            k_adaptatif: false,
         }
     }
 }
@@ -52,7 +56,12 @@ impl Params {
     }
     /// Taille des codes creux « k-gagnants » (1,25 % de la population lue).
     pub fn k_wta(&self) -> usize {
-        (self.nl() / 80).max(16)
+        if self.k_adaptatif {
+            // 4 % d'activité → 1,25 % lus (comme le mode fixe) ; 6 % → 1,875 %…
+            ((self.nl() as f32 * self.activite * 0.3125) as usize).max(16)
+        } else {
+            (self.nl() / 80).max(16)
+        }
     }
     /// Dimension lue par le cortex : rapide + lente + contexte + biais.
     pub fn dim(&self) -> usize {

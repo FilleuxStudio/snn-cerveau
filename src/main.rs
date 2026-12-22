@@ -29,10 +29,11 @@ struct Options {
     eval: bool,
     bench: bool,
     bench_max: usize,
+    bench_rapide: bool,
 }
 
 fn lire_options() -> Options {
-    let mut o = Options { p: Params::default(), reinit: false, epoques: 8, eval: false, bench: false, bench_max: 600 };
+    let mut o = Options { p: Params::default(), reinit: false, epoques: 8, eval: false, bench: false, bench_max: 600, bench_rapide: false };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < args.len() {
@@ -41,6 +42,11 @@ fn lire_options() -> Options {
             "--reinit" => o.reinit = true,
             "--eval" => o.eval = true,
             "--bench" => o.bench = true,
+            "--bench-rapide" => {
+                o.bench = true;
+                o.bench_rapide = true;
+            }
+            "--k-adaptatif" => o.p.k_adaptatif = true,
             "--bench-max" => { o.bench_max = val(i).expect("--bench-max N"); i += 1; }
             "--activite" => {
                 let a: f32 = args.get(i + 1).and_then(|v| v.replace(',', ".").trim_end_matches('%').parse().ok()).expect("--activite PCT");
@@ -77,10 +83,12 @@ fn estimation_memoire(p: &Params, vocab: usize, jetons: usize) -> f32 {
 fn naissance(o: &Options) -> Cerveau {
     let p = o.p;
     println!(
-        "🧠 Naissance d'un cerveau à impulsions : {} neurones, {} synapses, lecture sur {} neurones, activité cible {:.1} %, {} threads, budget {:.1} Go",
+        "🧠 Naissance d'un cerveau à impulsions : {} neurones, {} synapses, lecture sur {} neurones (k = {}{}), activité cible {:.1} %, {} threads, budget {:.1} Go",
         p.n,
         p.synapses(),
         p.nl(),
+        p.k_wta(),
+        if p.k_adaptatif { ", adaptatif" } else { "" },
         p.activite * 100.0,
         p.threads,
         p.ram_max_go
@@ -92,7 +100,7 @@ fn naissance(o: &Options) -> Cerveau {
     let phrases: Vec<String> = fiches.iter().flat_map(|f| [f.question.clone(), f.reponse.clone()]).collect();
     c.maturer(&phrases, 40, true);
     for f in &fiches {
-        c.memoriser(&f.question, &f.reponse);
+        c.memoriser_cat(&f.question, &f.reponse, &f.categorie);
     }
     let jetons: usize = c.hippocampe.episodes.iter().map(|e| e.reponse.len() + 1).sum();
     println!(
@@ -159,6 +167,10 @@ fn afficher_aide() {
   /lire fichier           .jsonl ou .txt « question = réponse » : apprendre
                          .txt de texte libre (livre, notes…) : lire et retenir les phrases
   /quiz N                me tester sur N souvenirs au hasard
+  /genSentance [N] [T]   inventer N questions et y répondre, puis N phrases libres
+                         (T = température 0..1, 0,8 par défaut)
+  /kill                  effacer toute la mémoire (demande confirmation)
+  /stop                  arrêter immédiatement, SANS sauvegarder
   /stats                 état du cerveau
   /sauver                sauvegarder
   /quitter               sauvegarder et quitter"
@@ -189,8 +201,8 @@ fn sommeil_si_besoin(c: &mut Cerveau) {
     if c.nouveaux >= SOMMEIL_AUTO {
         println!("   😴 {} nouveaux souvenirs : petite sieste de consolidation...", c.nouveaux);
         let t = Instant::now();
-        let (ok, n) = c.dormir(4, 2, false);
-        println!("   😊 réveillé ({:.1} s) : {}/{} souvenirs consolidés", t.elapsed().as_secs_f32(), ok, n);
+        let (ok, n) = c.sieste();
+        println!("   😊 réveillé ({:.1} s) : {}/{} souvenirs testés consolidés (sommeil complet : /dormir)", t.elapsed().as_secs_f32(), ok, n);
     }
 }
 
@@ -251,7 +263,8 @@ fn main() {
     let mut c = if !o.reinit && Path::new(FICHIER).exists() {
         let t = Instant::now();
         match Cerveau::charger(FICHIER, o.p.threads, o.p.ram_max_go) {
-            Ok(c) => {
+            Ok(mut c) => {
+                c.restaurer_categories(&donnees::charger_dossier(DOSSIER, false));
                 println!(
                     "🧠 Cerveau rechargé ({} neurones, {} synapses, {} souvenirs) en {:.1} s.",
                     c.p.n,
@@ -278,7 +291,7 @@ fn main() {
 
     if o.bench {
         let fiches = donnees::charger_dossier(DOSSIER, false);
-        let ob = bench::OptionsBench { max_par_jeu: o.bench_max, un_essai: 20, dossier: "bench".into() };
+        let ob = bench::OptionsBench { max_par_jeu: o.bench_max, un_essai: 20, dossier: "bench".into(), rapide: o.bench_rapide };
         bench::lancer(&mut c, &fiches, &ob);
         return;
     }
@@ -314,6 +327,51 @@ fn main() {
             match nom {
                 "aide" | "help" => afficher_aide(),
                 "quitter" | "q" => break,
+                "stop" => {
+                    println!("🛑 Arrêt immédiat, sans sauvegarde (ce qui a été appris depuis la dernière sauvegarde est perdu).");
+                    std::process::exit(0);
+                }
+                "kill" => {
+                    print!("⚠️ Effacer TOUTE la mémoire (souvenirs, vocabulaire, lectures) et supprimer {FICHIER} ? Tape « oui » pour confirmer : ");
+                    io::stdout().flush().ok();
+                    let mut rep = String::new();
+                    stdin.lock().read_line(&mut rep).ok();
+                    if rep.trim().eq_ignore_ascii_case("oui") {
+                        c.effacer_memoire();
+                        let _ = std::fs::remove_file(FICHIER);
+                        der_q = None;
+                        der_r = None;
+                        println!("💀 Mémoire effacée. Je ne sais plus rien (le tissu de neurones est conservé).");
+                        println!("   Pour réapprendre : /lire donnees/20-culture.jsonl … ou relance avec --reinit pour une naissance complète.");
+                    } else {
+                        println!("Annulé : ma mémoire est intacte.");
+                    }
+                }
+                "genSentance" | "gensentance" | "gensentence" | "genSentence" | "genphrase" => {
+                    let mut args = reste.split_whitespace();
+                    let n = args.next().and_then(|x| x.parse::<usize>().ok()).unwrap_or(5).clamp(1, 50);
+                    let temp = args.next().and_then(|x| x.replace(',', ".").parse::<f32>().ok()).unwrap_or(0.8).clamp(0.0, 2.0);
+                    if c.hippocampe.episodes.is_empty() {
+                        println!("Je n'ai aucun souvenir : apprends-moi d'abord quelque chose.");
+                        continue;
+                    }
+                    println!("🎲 Questions inventées (combinaisons nouvelles de mots connus) et mes réponses :");
+                    for _ in 0..n {
+                        if let Some((q, inventee)) = c.question_aleatoire() {
+                            println!("toi > {q}{}", if inventee { "   (question inventée)" } else { "" });
+                            let t = Instant::now();
+                            let rep = c.repondre(&q);
+                            afficher_reponse(&rep, t.elapsed().as_secs_f32() * 1000.0);
+                        }
+                    }
+                    println!("✍️ Phrases libres (le cortex tire chaque mot au hasard, température {temp:.1}) :");
+                    for _ in 0..n {
+                        if let Some((amorce, _)) = c.question_aleatoire() {
+                            let phrase = c.generer_libre(&amorce, temp);
+                            println!("   « {amorce} » → {phrase}");
+                        }
+                    }
+                }
                 "stats" => afficher_stats(&c),
                 "sauver" => sauver(&c),
                 "dormir" => {
@@ -368,7 +426,7 @@ fn main() {
                     if fiches.is_empty() {
                         println!("Rien à lire dans « {reste} » (.jsonl, ou .txt « question = réponse »).");
                     } else {
-                        let nouveaux = fiches.iter().filter(|f| c.memoriser(&f.question, &f.reponse).1).count();
+                        let nouveaux = fiches.iter().filter(|f| c.memoriser_cat(&f.question, &f.reponse, &f.categorie).1).count();
                         println!("📖 {} fiches, {} nouveaux souvenirs. Je dors pour consolider...", fiches.len(), nouveaux);
                         let (ok, n) = c.dormir(8, 3, true);
                         println!("😊 {ok}/{n} souvenirs consolidés");

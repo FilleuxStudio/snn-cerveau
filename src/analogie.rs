@@ -20,6 +20,32 @@ pub struct Gabarit {
     pub jetons: Vec<String>,
     /// Positions des mots propres au fait d'origine (le « trou » à remplir).
     pub trous: Vec<usize>,
+    /// Vrai si aucun mot changé n'apparaît dans la réponse (simple reformulation).
+    pub paraphrase: bool,
+    /// Vrai si la question contient un mot inconnu qui n'est pas une faute de
+    /// frappe d'un mot du souvenir (« youtube » face à « faux »).
+    pub nouveaute: bool,
+}
+
+/// Deux mots se ressemblent-ils assez pour être une faute de frappe ?
+pub fn ressemble(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let prefixe = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    if prefixe >= 4 {
+        return true;
+    }
+    if a.len().min(b.len()) < 4 {
+        return false;
+    }
+    let mut prec: Vec<usize> = (0..=b.len()).collect();
+    for i in 1..=a.len() {
+        let mut cour = vec![i; b.len() + 1];
+        for j in 1..=b.len() {
+            cour[j] = (prec[j] + 1).min(cour[j - 1] + 1).min(prec[j - 1] + (a[i - 1] != b[j - 1]) as usize);
+        }
+        prec = cour;
+    }
+    prec[b.len()] <= 2
 }
 
 /// Jetons bruts + forme perçue (None pour la ponctuation).
@@ -70,7 +96,19 @@ fn differences(a: &[String], b: &[String]) -> Vec<(std::ops::Range<usize>, std::
 /// Construit le gabarit de réponse pour `question` à partir du souvenir
 /// (`q_souvenir`, `r_souvenir`). `rare(mot)` dit si un mot est spécifique
 /// (peu fréquent dans l'ensemble des réponses).
-pub fn construire(question: &str, q_souvenir: &str, r_souvenir: &str, rare: impl Fn(&str) -> bool) -> Option<Gabarit> {
+/// Mots interrogatifs et outils : ils changent souvent d'une formulation à
+/// l'autre sans changer le sens (« c'est quoi » / « qu'est-ce que »).
+const OUTILS: &[&str] = &["c", "est", "ce", "que", "qu", "quoi", "quel", "quelle", "quels", "quelles", "qui", "comment",
+    "combien", "pourquoi", "quand", "ou", "dis", "moi", "un", "une", "le", "la", "les", "l", "de", "du", "des", "d", "a", "as", "tu", "t",
+    "salut", "bonjour", "coucou", "hello", "hey", "ok", "alors", "bon", "et", "eh", "stp", "svp", "merci", "donc", "aussi", "vraiment"];
+
+pub fn construire(
+    question: &str,
+    q_souvenir: &str,
+    r_souvenir: &str,
+    rare: impl Fn(&str) -> bool,
+    connu: impl Fn(&str) -> bool,
+) -> Option<Gabarit> {
     let (bq, pq) = analyser(question);
     let (_, pm) = analyser(q_souvenir);
     let (br, pr) = analyser(r_souvenir);
@@ -87,6 +125,10 @@ pub fn construire(question: &str, q_souvenir: &str, r_souvenir: &str, rare: impl
         return None; // trop différent : ce n'est plus une analogie
     }
     // Substitutions : mots retirés (perçus) → mots ajoutés (bruts, tels que tapés)
+    // Un mot inconnu ajouté qui ne ressemble à aucun mot retiré = vraie nouveauté
+    let nouveaute = regions.iter().any(|(a, b)| {
+        b.clone().any(|k| !connu(&sq[k]) && !sm[a.clone()].iter().any(|r| ressemble(r, &sq[k])))
+    });
     // Substitutions positionnelles : (mots retirés, mots ajoutés, rang de
     // l'occurrence) — dans « 3 plus 3 » → « 13 plus 3 », seul le 1er « 3 » change.
     let occurrences = |seq: &[String], motif: &[String], jusqua: usize| {
@@ -143,12 +185,23 @@ pub fn construire(question: &str, q_souvenir: &str, r_souvenir: &str, rare: impl
     if !appliquee {
         trous.clear();
     }
+    let paraphrase = !appliquee;
+    // Une reformulation ne doit perdre aucun mot porteur de sens de la question
+    // (« c'est quoi un PC » n'est pas une reformulation de « c'est vrai ? »).
+    if paraphrase {
+        let perdu = sq.iter().any(|w| {
+            !OUTILS.contains(&w.as_str()) && connu(w) && !sm.iter().any(|m| m == w || ressemble(m, w))
+        });
+        if perdu {
+            return None;
+        }
+    }
     // Le trou couvre toute l'étendue du premier au dernier mot propre
     // (« Antoine de Saint-Exupéry » est remplacé d'un bloc).
     if let (Some(&a), Some(&b)) = (trous.first(), trous.last()) {
         trous = (a..=b).collect();
     }
-    Some(Gabarit { jetons, trous })
+    Some(Gabarit { jetons, trous, paraphrase, nouveaute })
 }
 
 #[cfg(test)]
@@ -157,11 +210,19 @@ mod tests {
     #[test]
     fn capitale() {
         let rare = |m: &str| m == "riga";
-        let g = construire("Quelle est la capitale de la Lituanie ?", "Quelle est la capitale de la Lettonie ?", "La capitale de la Lettonie est Riga.", rare).unwrap();
+        let g = construire("Quelle est la capitale de la Lituanie ?", "Quelle est la capitale de la Lettonie ?", "La capitale de la Lettonie est Riga.", rare, |_| true).unwrap();
         assert_eq!(g.jetons.join(" "), "La capitale de la Lituanie est Riga .");
         assert_eq!(g.trous, vec![6]);
-        let g2 = construire("Combien font 13 plus 3 ?", "Combien font 3 plus 3 ?", "3 plus 3 font 6.", |m| m == "6").unwrap();
+        let g2 = construire("Combien font 13 plus 3 ?", "Combien font 3 plus 3 ?", "3 plus 3 font 6.", |m| m == "6", |_| true).unwrap();
         assert_eq!(g2.jetons.join(" "), "13 plus 3 font 6 .");
+        let g3 = construire("C'est quoi Youtube ?", "C'est faux", "Oups ! donne-moi la bonne réponse.", |_| false, |m| m != "youtube").unwrap();
+        assert!(g3.paraphrase && g3.nouveaute);
+        let g4 = construire("Tu t'appels comment ?", "Comment tu t'appelles ?", "Je m'appelle Leffy.", |_| false, |m| m != "appels").unwrap();
+        assert!(g4.paraphrase && !g4.nouveaute);
+        assert!(ressemble("appels", "appelles") && !ressemble("youtube", "faux"));
+        assert!(construire("C'est quoi un PC ?", "C'est vrai ?", "Oui !", |_| false, |_| true).is_none());
+        let g5 = construire("C'est quoi Docker ?", "Qu'est-ce que Docker ?", "Docker est un outil.", |_| false, |_| true).unwrap();
+        assert!(g5.paraphrase);
     }
 }
 

@@ -59,6 +59,8 @@ snn > Je m'appelle Leffy.
 | `--lecture N` | neurones de projection lus par le cortex | 32 000 |
 | `--activite PCT` | activité cible de l'homéostasie (ex. `--activite 6`) | 4 % |
 | `--prudence P` | 0 = suppose souvent, 1 = ne suppose jamais | 0,5 |
+| `--k-adaptatif` | le nombre de neurones lus par le cortex suit l'activité (4 % → 1,25 % lus, 6 % → 1,9 %…) | fixe |
+| `--bench-rapide` | banc d'essai sans balayage de prudence ni apprentissage continu | — |
 | `--ram GO` | budget mémoire (alerte si dépassé) | 5 |
 | `--epoques N` | époques de sommeil à la naissance | 8 |
 | `--threads N` | cœurs utilisés | tous |
@@ -66,6 +68,37 @@ snn > Je m'appelle Leffy.
 | `--bench [--bench-max N]` | **banc d'essai complet** (voir §5) | 600 par jeu |
 
 `SNN_DEBUG=1 cargo run --release` affiche le souvenir le plus proche de chaque question.
+
+### Balayage de l'activité (courbe qualité / coût)
+
+`sh outils/balayage_activite.sh` entraîne et évalue un cerveau pour chaque activité (2, 4, 6, 8, 10 %),
+en lecture fixe puis adaptative, et écrit `balayage/resultats.csv`. Par défaut, il utilise une taille réduite ;
+pour la taille complète : `TAILLE="--neurones 250000 --synapses 1200" sh outils/balayage_activite.sh`.
+
+Résultat sur un cerveau réduit (20 k neurones, 777 souvenirs ; `exemples_bench/balayage_activite_20k.csv`) :
+mémorisation (100 %), généralisation (52,7 %) et abstention (100 %) **identiques à tous les niveaux**, dans les deux
+modes. Seule l'erreur d'apprentissage après le premier sommeil bouge un peu : elle est la plus basse vers **4–6 %**
+(0,197), plus haute à 2 % (0,213) et à 10 % (0,203 fixe, 0,215 adaptatif). L'énergie, elle, grimpe avec l'activité.
+L'optimum pratique est donc vers **4 %** (valeur par défaut). Une seule graine : à confirmer avec plusieurs graines.
+
+### Conseil de taille
+
+La taille du tissu **n'améliore pas les réponses** (voir le balayage ci-dessus et le banc d'essai : la
+mémorisation est de 100 % dès 20 000 neurones). Elle coûte en revanche du temps et de la RAM. Pour un cerveau
+environ 5 fois plus rapide, qui garde plus de RAM pour le vocabulaire :
+
+```bash
+cargo run --release -- --reinit --neurones 100000 --synapses 600
+```
+
+### Ajouter les nouvelles données sans tout réentraîner
+
+```
+toi > /lire donnees/00-persona.jsonl
+toi > /lire donnees/25-informatique.jsonl
+```
+
+Seules les fiches nouvelles ou modifiées sont apprises, suivies d'un sommeil complet.
 
 ### Où va la mémoire ? (budget 5 Go)
 
@@ -160,7 +193,10 @@ en cours de discussion. L'ancien format texte `question = réponse` reste accept
 | `/dormir` | consolider la mémoire |
 | `/lire fichier.jsonl` | apprendre un fichier de fiches |
 | `/lire livre.txt` | **lire un texte libre** (livre, notes, article) : ses phrases rejoignent la mémoire de lecture. Pour un PDF : exportez-le d'abord en `.txt` (Aperçu → Exporter) |
-| `/quiz N` · `/stats` · `/sauver` · `/quitter` | tester · état · sauvegarde · quitter |
+| `/genSentance [N] [T]` | invente N questions (mots connus recombinés) et y répond, puis génère N phrases libres où le cortex tire chaque mot au hasard (température T, 0,8 par défaut) |
+| `/kill` | **efface toute la mémoire** et supprime `cerveau.snn` (confirmation demandée ; le tissu reste mature) |
+| `/stop` | arrêt immédiat **sans sauvegarde** |
+| `/quiz N` · `/stats` · `/sauver` · `/quitter` | tester · état · sauvegarde · quitter (avec sauvegarde) |
 
 ---
 
@@ -253,7 +289,13 @@ TISSU À IMPULSIONS ──► population de projection ──► codes k-WTA ─
 - **Hippocampe** : mémoire épisodique en un essai, qui lit la couche d'entrée (rôle du cortex
   entorhinal), avec habituation : les mots fréquents pèsent moins.
 - **Sommeil** : états du tissu mis en cache, rejeu entrelacé (anti-oubli), autoévaluation, rejeu
-  priorisé des souvenirs fragiles, sieste automatique après 5 nouveautés.
+  priorisé des souvenirs fragiles. **Sieste rapide** automatique après 5 nouveautés : elle ne rejoue que
+  les souvenirs récents et 300 anciens tirés au hasard (une vingtaine de secondes au lieu de plusieurs
+  minutes) ; le sommeil complet reste disponible avec `/dormir`.
+- **Garde-fous de la supposition** : une faute de frappe (« appels » pour « appelles ») est tolérée, mais un vrai
+  mot nouveau (« youtube ») ne l'est pas ; une reformulation ne doit perdre aucun mot porteur de sens ; et il ne
+  devine jamais par analogie des faits sur lui-même ou sur la conversation. Une simple reformulation est
+  affichée comme « j'ai compris … ».
 - **Métacognition** : signal de nouveauté *doux* (un mot inconnu empêche la réponse par cœur du cortex,
   mais l'hippocampe peut encore reconnaître la question : il affiche alors « j'ai compris … »),
   confiance minimale, garde-fou anti-boucle.

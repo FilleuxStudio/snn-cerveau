@@ -28,6 +28,8 @@ pub struct OptionsBench {
     pub max_par_jeu: usize,
     pub un_essai: usize,
     pub dossier: String,
+    /// Saute le balayage de prudence et l'apprentissage continu (balayages rapides).
+    pub rapide: bool,
 }
 
 struct Ligne {
@@ -187,7 +189,8 @@ pub fn lancer(c: &mut Cerveau, fiches: &[Fiche], o: &OptionsBench) {
     println!("   ▶ balayage de la prudence (0 → 1)…");
     let prudence_initiale = c.p.prudence;
     let mut balayage = Vec::new();
-    for pr in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+    let niveaux: &[f32] = if o.rapide { &[] } else { &[0.0, 0.25, 0.5, 0.75, 1.0] };
+    for &pr in niveaux {
         c.p.prudence = pr;
         let lg = evaluer(c, "generalisation", &gen);
         let lh = evaluer(c, "hors", &hors);
@@ -205,7 +208,7 @@ pub fn lancer(c: &mut Cerveau, fiches: &[Fiche], o: &OptionsBench) {
     // Apprentissage continu : un essai → sommeil → oubli
     let a_apprendre: Vec<(Fiche, String)> = hors.iter().filter(|(f, _)| f.split == "hors").take(o.un_essai).cloned().collect();
     let mut continu = None;
-    if !a_apprendre.is_empty() {
+    if !a_apprendre.is_empty() && !o.rapide {
         println!("   ▶ apprentissage en un essai de {} faits nouveaux…", a_apprendre.len());
         for (f, _) in &a_apprendre {
             c.apprendre(&f.question, &f.reponse);
@@ -362,6 +365,7 @@ pub fn lancer(c: &mut Cerveau, fiches: &[Fiche], o: &OptionsBench) {
         );
     }
     let _ = write!(js, "],");
+    let _ = write!(js, "\"activite_cible\":{:.4},\"k_wta\":{},\"impulsions_par_reponse\":{:.0},", p.activite, p.k_wta(), impulsions);
     let _ = write!(js, "\"ece\":{:.4},\"latence_ms\":{:.1},\"energie_snn_uj\":{:.3},\"energie_dense_uj\":{:.3}}}", ece, lat_moy, e_snn, e_dense);
     let ecrire = |nom: &str, contenu: &str| {
         let chemin = format!("{}/{}", o.dossier, nom);

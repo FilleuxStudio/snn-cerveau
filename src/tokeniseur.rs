@@ -3,7 +3,11 @@
 /// Découpe en conservant la casse (les réponses gardent « Tokyo »,
 /// « Victor Hugo ») ; la perception des questions, elle, ignore la casse.
 pub fn decouper(texte: &str) -> Vec<String> {
-    let t = texte.replace('’', "'").replace(['«', '»'], "\"");
+    let t = texte
+        .replace('’', "'")
+        .replace(['«', '»'], "\"")
+        .replace('+', " plus ")
+        .replace(['×', '*'], " fois ");
     let mut sortie = Vec::new();
     let mut courant = String::new();
     for ch in t.chars() {

@@ -31,6 +31,8 @@ pub struct Episode {
     pub reponse: Vec<u32>,
     pub force: f32,
     pub consolide: bool,
+    /// Catégorie de la fiche (« géographie », « conversation »…).
+    pub categorie: String,
     mots: Vec<String>,
 }
 
@@ -82,7 +84,7 @@ impl Hippocampe {
             self.index.entry(m.clone()).or_default().push(k as u32);
         }
         self.exact.insert(cle(question), k);
-        self.episodes.push(Episode { question: question.trim().to_string(), reponse, force: 1.0, consolide: false, mots });
+        self.episodes.push(Episode { question: question.trim().to_string(), reponse, force: 1.0, consolide: false, categorie: "appris".into(), mots });
         (k, true, true)
     }
 
@@ -93,7 +95,7 @@ impl Hippocampe {
             self.index.entry(m.clone()).or_default().push(k as u32);
         }
         self.exact.insert(cle(&question), k);
-        self.episodes.push(Episode { question, reponse, force, consolide, mots });
+        self.episodes.push(Episode { question, reponse, force, consolide, categorie: "appris".into(), mots });
     }
 
     /// Complétion de motif : retrouve le souvenir le plus proche d'un

@@ -80,6 +80,8 @@ pub struct Cerveau {
     freq: HashMap<String, u32>,
     /// Textes libres lus (romans, articles…).
     pub lecture: Lecture,
+    /// Souvenirs appris depuis le dernier sommeil (pour la sieste rapide).
+    recents: Vec<usize>,
 }
 
 // ---------- Fonctions « pures » (partageables entre threads) ----------
@@ -169,7 +171,7 @@ struct Vue<'a> {
 /// Comme un humain, il propose une réponse DU BON TYPE : les candidats pour
 /// le trou sont les réponses des souvenirs « frères » (autres capitales,
 /// autres auteurs, autres nombres…) ; le réseau à impulsions choisit parmi eux.
-fn supposer(v: &Vue, e: &mut Etat, question: &str) -> Option<(String, f32, String)> {
+fn supposer(v: &Vue, e: &mut Etat, question: &str) -> Option<(String, f32, String, f32, bool)> {
     if v.prudence >= 1.0 {
         return None;
     }
@@ -183,7 +185,13 @@ fn supposer(v: &Vue, e: &mut Etat, question: &str) -> Option<(String, f32, Strin
         }
         let ep = &v.h.episodes[k];
         let r_mem = texte_de(v.mots, &ep.reponse);
-        let Some(g) = analogie::construire(question, &ep.question, &r_mem, rare) else { continue };
+        let Some(g) = analogie::construire(question, &ep.question, &r_mem, rare, |m| v.connus.contains(m)) else { continue };
+        // Garde-fous : (1) un vrai mot nouveau ne se « reformule » pas ;
+        // (2) on ne devine pas par analogie des faits sur soi ou la conversation.
+        let personnel = matches!(ep.categorie.as_str(), "conversation" | "identité" | "goûts" | "langues" | "piège");
+        if (g.paraphrase && g.nouveaute) || (!g.paraphrase && personnel) {
+            continue;
+        }
         // Candidats : réponses propres des souvenirs frères, sauf celle du modèle.
         let propre_modele = analogie::reponse_propre(&ep.question, &r_mem, rare);
         let mut candidats: Vec<Vec<String>> = Vec::new();
@@ -229,7 +237,7 @@ fn supposer(v: &Vue, e: &mut Etat, question: &str) -> Option<(String, f32, Strin
         }
         let refs: Vec<&str> = sortie.iter().map(|s| s.as_str()).collect();
         // Une supposition reste toujours moins sûre qu'un souvenir.
-        return Some((recoller(&refs), 0.8 * sim * p_choix, ep.question.clone()));
+        return Some((recoller(&refs), 0.8 * sim * p_choix, ep.question.clone(), sim, g.paraphrase));
     }
     None
 }
@@ -262,20 +270,33 @@ fn repondre_pur(v: &Vue, e: &mut Etat, question: &str, threads: usize) -> (Repon
     let (mut texte, mut source, mut confiance, mut souvenir) = (texte, source, confiance, souvenir);
     let mut analogie = None;
     if source == Source::Incertain {
-        if let Some((k, sc)) = v.lecture.chercher(question).filter(|&(_, sc)| sc >= SEUIL_LECTURE) {
+        // Analogie forte d'abord (c'est presque la même question), puis
+        // lecture (au moins 3 mots), puis analogie plus lointaine.
+        let supp = supposer(v, e, question);
+        let forte = supp.as_ref().is_some_and(|s| s.3 >= 0.7);
+        let lu = if forte || percevoir_phrase(question).len() < 3 {
+            None
+        } else {
+            v.lecture.chercher(question).filter(|&(_, sc)| sc >= SEUIL_LECTURE)
+        };
+        if let Some((k, sc)) = lu {
             let ps = &v.lecture.passages[k];
             texte = ps.texte.clone();
             source = Source::Lecture;
             confiance = sc;
             souvenir = Some(v.lecture.titres[ps.source as usize].clone());
-        }
-    }
-    if source == Source::Incertain {
-        if let Some((tx, cf, q)) = supposer(v, e, question) {
+        } else if let Some((tx, cf, q, sim, paraphrase)) = supp {
             texte = tx;
-            source = Source::Supposition;
-            confiance = cf;
-            analogie = Some(q);
+            if paraphrase {
+                // Simple reformulation d'une question connue : « j'ai compris… »
+                source = Source::Hippocampe;
+                confiance = sim;
+                souvenir = Some(q);
+            } else {
+                source = Source::Supposition;
+                confiance = cf;
+                analogie = Some(q);
+            }
         }
     }
     let rep = Reponse {
@@ -326,6 +347,7 @@ impl Cerveau {
             synonymes: HashMap::new(),
             freq: HashMap::new(),
             lecture: Lecture::default(),
+            recents: Vec::new(),
         };
         c.id("<rep>");
         c.id("<fin>");
@@ -401,6 +423,91 @@ impl Cerveau {
                 println!("   🌱 maturation {}/{} : activité {:.1} % (cible {:.1} %)", tour + 1, tours, self.activite * 100.0, self.p.activite * 100.0);
             }
         }
+    }
+
+    /// Efface toute la mémoire (souvenirs, cortex, vocabulaire, lectures,
+    /// lexique). Le tissu garde sa maturation (seuils homéostatiques).
+    pub fn effacer_memoire(&mut self) {
+        let mut neuf = Cerveau::nouveau(self.p);
+        neuf.tissu.seuil_base = std::mem::take(&mut self.tissu.seuil_base);
+        neuf.activite = self.activite;
+        *self = neuf;
+    }
+
+    /// Invente une question : une question connue dont un mot rare est
+    /// remplacé par un mot rare d'une autre question (nouvelle combinaison).
+    /// Renvoie (question, vrai si elle a été modifiée).
+    pub fn question_aleatoire(&mut self) -> Option<(String, bool)> {
+        let n = self.hippocampe.episodes.len();
+        if n == 0 {
+            return None;
+        }
+        let q = self.hippocampe.episodes[self.rng.entier(n)].question.clone();
+        if self.rng.entier(2) == 0 {
+            return Some((q, false));
+        }
+        let rares = |c: &Cerveau, t: &str| -> Vec<String> {
+            decouper(t).into_iter().filter(|m| percevoir_phrase(m).first().is_some_and(|p| c.freq.get(p).copied().unwrap_or(0) <= 3 && p.len() > 3)).collect()
+        };
+        let cibles = rares(self, &q);
+        let autre = self.hippocampe.episodes[self.rng.entier(n)].question.clone();
+        let sources = rares(self, &autre);
+        if cibles.is_empty() || sources.is_empty() {
+            return Some((q, false));
+        }
+        let (a, b) = (&cibles[self.rng.entier(cibles.len())], &sources[self.rng.entier(sources.len())]);
+        Some((q.replacen(a.as_str(), b, 1), a != b))
+    }
+
+    /// Génération libre : le cortex produit une phrase mot à mot à partir
+    /// d'une amorce, en TIRANT chaque mot au hasard selon ses probabilités
+    /// (température : 0 = toujours le plus probable, 1 = plus créatif).
+    pub fn generer_libre(&mut self, amorce: &str, temperature: f32) -> String {
+        lire_question(&self.tissu, &mut self.etat, amorce);
+        let mut sortie: Vec<u32> = Vec::new();
+        let mut x = Vec::new();
+        for _ in 0..LONGUEUR_MAX {
+            self.tissu.caracteristiques(&mut self.etat, &mut x);
+            let p = self.cortex.probabilites(&x, &[REP], self.p.threads);
+            let t = temperature.max(0.01);
+            let poids: Vec<f32> = p.iter().map(|&q| q.powf(1.0 / t)).collect();
+            let total: f32 = poids.iter().sum();
+            let mut tirage = self.rng.uniforme() * total;
+            let mut choisi = 0;
+            for (k, &w) in poids.iter().enumerate() {
+                tirage -= w;
+                if tirage <= 0.0 {
+                    choisi = k;
+                    break;
+                }
+            }
+            if choisi as u32 == FIN {
+                break;
+            }
+            sortie.push(choisi as u32);
+            self.tissu.presenter_mot(&mut self.etat, &self.mots[choisi]);
+        }
+        self.texte(&sortie)
+    }
+
+    /// Retrouve la catégorie des souvenirs d'un ancien cerveau à partir des fiches.
+    pub fn restaurer_categories(&mut self, fiches: &[crate::donnees::Fiche]) -> usize {
+        let cats: HashMap<String, &str> = fiches.iter().map(|f| (percevoir_phrase(&f.question).join(" "), f.categorie.as_str())).collect();
+        let mut n = 0;
+        for e in self.hippocampe.episodes.iter_mut().filter(|e| e.categorie == "appris") {
+            if let Some(c) = cats.get(&percevoir_phrase(&e.question).join(" ")) {
+                e.categorie = c.to_string();
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// Enregistre avec sa catégorie.
+    pub fn memoriser_cat(&mut self, question: &str, reponse: &str, categorie: &str) -> (usize, bool) {
+        let r = self.memoriser(question, reponse);
+        self.hippocampe.episodes[r.0].categorie = categorie.to_string();
+        r
     }
 
     /// Enregistre dans l'hippocampe (un seul essai).
@@ -480,7 +587,37 @@ impl Cerveau {
             self.entrainer_jetons(&jetons, TAUX_RAPIDE);
         }
         self.nouveaux += 1;
+        self.recents.push(k);
         nouveau
+    }
+
+    /// Sieste rapide : rejoue les souvenirs récents, entrelacés avec un
+    /// échantillon d'anciens (anti-oubli), et ne teste que ceux-là.
+    /// Quelques secondes au lieu de plusieurs minutes pour un grand cerveau.
+    pub fn sieste(&mut self) -> (usize, usize) {
+        self.assurer_caches();
+        let n = self.hippocampe.episodes.len();
+        let mut recents = std::mem::take(&mut self.recents);
+        recents.sort();
+        recents.dedup();
+        let anciens: Vec<usize> = (0..300.min(n)).map(|_| self.rng.entier(n)).collect();
+        for e in 0..6 {
+            let mut jetons: Vec<(usize, usize)> = Vec::new();
+            for &k in &recents {
+                for _ in 0..3 {
+                    jetons.extend(self.jetons_de(k));
+                }
+            }
+            for &k in &anciens {
+                jetons.extend(self.jetons_de(k));
+            }
+            self.rng.melanger(&mut jetons);
+            self.entrainer_jetons(&jetons, TAUX_SOMMEIL * (1.0 - 0.5 * e as f32 / 6.0));
+        }
+        let mut a_tester = recents;
+        a_tester.extend(anciens.iter().take(100));
+        self.nouveaux = 0;
+        self.evaluer_indices(&a_tester)
     }
 
     /// Sommeil : rejeu des souvenirs, priorisé vers ceux mal consolidés.
@@ -528,6 +665,7 @@ impl Cerveau {
             }
         }
         self.nouveaux = 0;
+        self.recents.clear();
         resultat
     }
 
@@ -538,10 +676,18 @@ impl Cerveau {
     }
 
     pub fn evaluer(&mut self) -> (usize, usize) {
-        let n = self.hippocampe.episodes.len();
-        let indices: Vec<usize> = (0..n).collect();
+        let indices: Vec<usize> = (0..self.hippocampe.episodes.len()).collect();
+        self.evaluer_indices(&indices)
+    }
+
+    /// Teste une partie des souvenirs (en parallèle).
+    pub fn evaluer_indices(&mut self, indices: &[usize]) -> (usize, usize) {
+        let mut indices = indices.to_vec();
+        indices.sort();
+        indices.dedup();
+        let n = indices.len();
         let (tissu, cortex, mots, eps, nn) = (&self.tissu, &self.cortex, &self.mots, &self.hippocampe.episodes, self.p.n);
-        let res = en_parallele(&indices, self.p.threads, |paquet| {
+        let res = en_parallele(&indices, self.p.threads, |paquet: &[usize]| {
             let mut e = Etat::nouveau(nn);
             let v: Vec<(usize, bool)> = paquet
                 .iter()
@@ -713,6 +859,12 @@ impl Cerveau {
                 w.texte(&p.texte)?;
                 w.u32(p.source as u32)?;
             }
+            w.f32(self.p.activite)?;
+            w.u32(self.p.k_adaptatif as u32)?;
+            w.u32(self.hippocampe.episodes.len() as u32)?;
+            for e in &self.hippocampe.episodes {
+                w.texte(&e.categorie)?;
+            }
             w.0.flush()?;
         }
         std::fs::rename(tmp, chemin)
@@ -732,6 +884,7 @@ impl Cerveau {
             ram_max_go,
             activite: 0.04,
             prudence: 0.5,
+            k_adaptatif: false,
         };
         let mut c = Cerveau::nouveau(p);
         c.tissu.seuil_base = r.f32s()?;
@@ -790,6 +943,19 @@ impl Cerveau {
             for _ in 0..r.u32()? {
                 let (t, s) = (r.texte()?, r.u32()? as u16);
                 c.lecture.ajouter_passage(t, s);
+            }
+        }
+        if let (Ok(a), Ok(k)) = (r.f32(), r.u32()) {
+            c.p.activite = a;
+            c.p.k_adaptatif = k != 0;
+            c.tissu.p = c.p;
+        }
+        if let Ok(nc) = r.u32() {
+            for k in 0..nc as usize {
+                let cat = r.texte()?;
+                if let Some(e) = c.hippocampe.episodes.get_mut(k) {
+                    e.categorie = cat;
+                }
             }
         }
         Ok(c)
