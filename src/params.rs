@@ -16,6 +16,8 @@ pub struct Params {
     pub ram_max_go: f32,
     /// Activité cible de l'homéostasie (fraction de neurones actifs par pas).
     pub activite: f32,
+    /// Prudence : 0 = suppose dès qu'une analogie existe, 1 = ne suppose jamais.
+    pub prudence: f32,
 }
 
 impl Default for Params {
@@ -28,6 +30,7 @@ impl Default for Params {
             graine: 42,
             ram_max_go: 5.0,
             activite: 0.04,
+            prudence: 0.5,
         }
     }
 }

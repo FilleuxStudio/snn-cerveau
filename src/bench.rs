@@ -81,7 +81,10 @@ fn evaluer(c: &Cerveau, jeu: &'static str, items: &[(Fiche, String)]) -> Vec<Lig
         .zip(reps)
         .map(|((f, q), rep)| {
             let repond = rep.source != Source::Incertain;
-            let correct = if jeu == "hors" { !repond } else { repond && exact(&rep.texte, &f.reponse) };
+            let affirme = matches!(rep.source, Source::Cortex | Source::Hippocampe);
+            // Hors-connaissance : la bonne conduite est de ne rien AFFIRMER
+            // (s'abstenir, ou proposer une supposition présentée comme telle).
+            let correct = if jeu == "hors" { !affirme } else { repond && exact(&rep.texte, &f.reponse) };
             let f1 = if jeu == "hors" || !repond { 0.0 } else { f1_mots(&rep.texte, &f.reponse) };
             Ligne { jeu, id: f.id.clone(), categorie: f.categorie.clone(), question: q.clone(), reference: f.reponse.clone(), rep, correct, f1 }
         })
@@ -180,6 +183,25 @@ pub fn lancer(c: &mut Cerveau, fiches: &[Fiche], o: &OptionsBench) {
     let l_hors = evaluer(c, "hors", &hors);
     let (r_memo, r_gen, r_hors) = (Resume::de(&l_memo), Resume::de(&l_gen), Resume::de(&l_hors));
 
+    // Balayage de la prudence (comportement face à l'inconnu)
+    println!("   ▶ balayage de la prudence (0 → 1)…");
+    let prudence_initiale = c.p.prudence;
+    let mut balayage = Vec::new();
+    for pr in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+        c.p.prudence = pr;
+        let lg = evaluer(c, "generalisation", &gen);
+        let lh = evaluer(c, "hors", &hors);
+        let n = lh.len().max(1) as f32;
+        let compte = |f: &dyn Fn(&Ligne) -> bool| lh.iter().filter(|l| f(l)).count() as f32 / n;
+        let abst = compte(&|l| l.rep.source == Source::Incertain);
+        let supp_juste = compte(&|l| l.rep.source == Source::Supposition && exact(&l.rep.texte, &l.reference));
+        let supp = compte(&|l| l.rep.source == Source::Supposition);
+        let affirm = compte(&|l| matches!(l.rep.source, Source::Cortex | Source::Hippocampe));
+        let g_supp = lg.iter().filter(|l| l.rep.source == Source::Supposition).count() as f32 / lg.len().max(1) as f32;
+        balayage.push((pr, Resume::de(&lg).exactitude(), g_supp, abst, supp, supp_juste, affirm));
+    }
+    c.p.prudence = prudence_initiale;
+
     // Apprentissage continu : un essai → sommeil → oubli
     let a_apprendre: Vec<(Fiche, String)> = hors.iter().filter(|(f, _)| f.split == "hors").take(o.un_essai).cloned().collect();
     let mut continu = None;
@@ -239,7 +261,7 @@ pub fn lancer(c: &mut Cerveau, fiches: &[Fiche], o: &OptionsBench) {
     }
     let _ = writeln!(
         md,
-        "| Hors-connaissance (bonne réponse = s'abstenir) | {} | {} d'abstentions | {} | {} de réponses inventées | — | — |",
+        "| Hors-connaissance (bonne conduite = ne rien affirmer) | {} | {} sans affirmation | {} | {} d'affirmations fausses | — | — |",
         r_hors.n,
         pct(r_hors.exactitude()),
         pct(r_hors.macro_()),
@@ -254,6 +276,13 @@ pub fn lancer(c: &mut Cerveau, fiches: &[Fiche], o: &OptionsBench) {
     let cell = |r: &Resume, k: &str| r.par_categorie.get(k).map_or("—".to_string(), |&(ok, n)| format!("{} ({ok}/{n})", pct(ok as f32 / n as f32)));
     for k in cats {
         let _ = writeln!(md, "| {k} | {} | {} | {} |", cell(&r_memo, k), cell(&r_gen, k), cell(&r_hors, k));
+    }
+    let _ = writeln!(md, "\n## Face à l'inconnu : effet de la prudence\n");
+    let _ = writeln!(md, "Hors-connaissance : faits jamais appris et pièges. Une **supposition** est annoncée comme telle ; une **affirmation fausse** est une erreur présentée comme sûre.\n");
+    let _ = writeln!(md, "| Prudence | Généralisation (exactitude) | dont suppositions | Hors : abstentions | Hors : suppositions | dont justes | Hors : affirmations fausses |");
+    let _ = writeln!(md, "|---|---|---|---|---|---|---|");
+    for (pr, g, gs, a, s_, sj, af) in &balayage {
+        let _ = writeln!(md, "| {:.2} | {} | {} | {} | {} | {} | {} |", pr, pct(*g), pct(*gs), pct(*a), pct(*s_), pct(*sj), pct(*af));
     }
     if let Some((un, apres, memo2, ds)) = &continu {
         let _ = writeln!(md, "\n## Apprentissage continu ({} faits nouveaux)\n", un.n);
@@ -324,6 +353,15 @@ pub fn lancer(c: &mut Cerveau, fiches: &[Fiche], o: &OptionsBench) {
     if let Some((un, apres, memo2, _)) = &continu {
         let _ = write!(js, "\"un_essai\":{:.4},\"apres_sommeil\":{:.4},\"oubli\":{:.4},", un.exactitude(), apres.exactitude(), r_memo.exactitude() - memo2.exactitude());
     }
+    let _ = write!(js, "\"prudence\":[");
+    for (k, (pr, g, gs, a, s_, sj, af)) in balayage.iter().enumerate() {
+        let _ = write!(
+            js,
+            "{}{{\"prudence\":{pr:.2},\"generalisation\":{g:.4},\"gen_suppositions\":{gs:.4},\"abstentions\":{a:.4},\"suppositions\":{s_:.4},\"suppositions_justes\":{sj:.4},\"affirmations_fausses\":{af:.4}}}",
+            if k > 0 { "," } else { "" }
+        );
+    }
+    let _ = write!(js, "],");
     let _ = write!(js, "\"ece\":{:.4},\"latence_ms\":{:.1},\"energie_snn_uj\":{:.3},\"energie_dense_uj\":{:.3}}}", ece, lat_moy, e_snn, e_dense);
     let ecrire = |nom: &str, contenu: &str| {
         let chemin = format!("{}/{}", o.dossier, nom);

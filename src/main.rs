@@ -1,9 +1,11 @@
+mod analogie;
 mod bench;
 mod cerveau;
 mod cortex;
 mod donnees;
 mod hippocampe;
 mod json;
+mod lecture;
 mod params;
 mod reseau;
 mod rng;
@@ -43,6 +45,10 @@ fn lire_options() -> Options {
             "--activite" => {
                 let a: f32 = args.get(i + 1).and_then(|v| v.replace(',', ".").trim_end_matches('%').parse().ok()).expect("--activite PCT");
                 o.p.activite = (if a > 1.0 { a / 100.0 } else { a }).clamp(0.005, 0.2);
+                i += 1;
+            }
+            "--prudence" => {
+                o.p.prudence = args.get(i + 1).and_then(|v| v.replace(',', ".").parse::<f32>().ok()).expect("--prudence 0..1").clamp(0.0, 1.0);
                 i += 1;
             }
             "--lecture" => { o.p.n_lecture = val(i).expect("--lecture N"); i += 1; }
@@ -96,10 +102,38 @@ fn naissance(o: &Options) -> Cerveau {
         jetons,
         estimation_memoire(&p, c.mots.len(), jetons)
     );
+    lire_textes(&mut c);
     c.dormir(o.epoques, 5, true);
     println!("   ✅ prêt en {:.0} s", t.elapsed().as_secs_f32());
     sauver(&c);
     c
+}
+
+/// Lit les textes libres de donnees/textes/ (mémoire de lecture).
+fn lire_textes(c: &mut Cerveau) {
+    let mut fichiers: Vec<_> = std::fs::read_dir(format!("{DOSSIER}/textes"))
+        .map(|d| d.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "txt")).collect())
+        .unwrap_or_default();
+    fichiers.sort();
+    let mut total = 0;
+    for f in &fichiers {
+        if let Ok(t) = std::fs::read_to_string(f) {
+            total += c.lecture.lire(&titre_texte(f, &t), &t);
+        }
+    }
+    if !fichiers.is_empty() {
+        println!("   📖 {} textes lus ({} phrases en mémoire de lecture)", fichiers.len(), total);
+    }
+}
+
+/// Titre d'un texte : sa première ligne « # Titre — Auteur… », sinon le nom du fichier.
+fn titre_texte(chemin: &Path, texte: &str) -> String {
+    texte
+        .lines()
+        .next()
+        .and_then(|l| l.strip_prefix("# "))
+        .map(|l| l.split(" (").next().unwrap_or(l).trim().to_string())
+        .unwrap_or_else(|| chemin.file_stem().unwrap_or_default().to_string_lossy().to_string())
 }
 
 fn sauver(c: &Cerveau) {
@@ -122,7 +156,8 @@ fn afficher_aide() {
   /corriger R            corriger ma dernière réponse
   /bien                  confirmer ma dernière réponse
   /dormir                consolider la mémoire (rejeu)
-  /lire fichier           apprendre un fichier .jsonl (ou .txt « question = réponse »)
+  /lire fichier           .jsonl ou .txt « question = réponse » : apprendre
+                         .txt de texte libre (livre, notes…) : lire et retenir les phrases
   /quiz N                me tester sur N souvenirs au hasard
   /stats                 état du cerveau
   /sauver                sauvegarder
@@ -144,8 +179,10 @@ fn afficher_stats(c: &Cerveau) {
     );
     println!("   Cache des états : {:.2} Go", c.octets_caches() as f32 / 1e9);
     println!("   Souvenirs : {} (dont {} consolidés dans le cortex)", ep.len(), conso);
+    println!("   Lecture : {} textes, {} phrases en mémoire", c.lecture.titres.len(), c.lecture.passages.len());
     println!("   Activité : {:.1} % des neurones par pas de temps", c.activite * 100.0);
     println!("   Nouveaux souvenirs depuis le dernier sommeil : {}", c.nouveaux);
+    println!("   Prudence : {:.2} (0 = suppose souvent, 1 = ne suppose jamais ; --prudence)", c.p.prudence);
 }
 
 fn sommeil_si_besoin(c: &mut Cerveau) {
@@ -168,6 +205,24 @@ fn afficher_reponse(rep: &cerveau::Reponse, ms: f32) {
         Source::Hippocampe => {
             let inc = if rep.inconnus.is_empty() { String::new() } else { format!(", mots inconnus ignorés : {}", rep.inconnus.join(", ")) };
             println!("snn > {}   [j'ai compris « {} » ({:.2}{inc}), {:.0} ms]", rep.texte, rep.souvenir.as_deref().unwrap_or(""), rep.confiance, ms)
+        }
+        Source::Lecture => println!(
+            "snn > 📖 D'après ce que j'ai lu dans « {} » : « {} »   [lecture {:.0} %, {:.0} ms]",
+            rep.souvenir.as_deref().unwrap_or("?"),
+            rep.texte,
+            rep.confiance * 100.0,
+            ms
+        ),
+        Source::Supposition => {
+            let inc = if rep.inconnus.is_empty() { String::new() } else { format!("je ne connais pas « {} », ", rep.inconnus.join(", ")) };
+            println!(
+                "snn > 🤔 Je ne suis pas sûr ({inc}je raisonne par analogie avec « {} »), mais je dirais : {}   [supposition {:.0} %, {:.0} ms]",
+                rep.analogie.as_deref().unwrap_or(""),
+                rep.texte,
+                rep.confiance * 100.0,
+                ms
+            );
+            println!("      → /bien si c'est juste, /corriger <réponse> sinon.");
         }
         Source::Incertain => {
             let mut msg = String::from("snn > 🤔 ");
@@ -218,6 +273,8 @@ fn main() {
     } else {
         naissance(&o)
     };
+
+    c.p.prudence = o.p.prudence;
 
     if o.bench {
         let fiches = donnees::charger_dossier(DOSSIER, false);
@@ -295,6 +352,16 @@ fn main() {
                     }
                     _ => println!("Pose-moi d'abord une question."),
                 },
+                "lire" if Path::new(reste).extension().is_some_and(|x| x == "pdf") => {
+                    println!("Je ne sais pas lire les PDF directement : exportez-le en .txt (Aperçu → Fichier → Exporter en texte), puis /lire fichier.txt");
+                }
+                "lire" if Path::new(reste).extension().is_some_and(|x| x == "txt")
+                    && std::fs::read_to_string(reste).map(|t| t.lines().filter(|l| l.contains(" = ")).count() * 2 < t.lines().filter(|l| !l.trim().is_empty()).count()).unwrap_or(false) =>
+                {
+                    let t = std::fs::read_to_string(reste).unwrap_or_default();
+                    let n = c.lecture.lire(&titre_texte(Path::new(reste), &t), &t);
+                    println!("📖 J'ai lu « {reste} » : {n} phrases retenues. Pose-moi des questions dessus !");
+                }
                 "lire" => {
                     let fiches: Vec<donnees::Fiche> =
                         donnees::charger_fichier(Path::new(reste)).into_iter().filter(|f| f.split == "train").collect();

@@ -1,11 +1,31 @@
 # 🧠 snn-cerveau v3 — « Leffy »
 
 Un cerveau artificiel **à impulsions** (SNN) écrit en Rust **sans aucune dépendance** :
-**250 000 neurones, 300 millions de synapses**, environ **3 000 faits** (culture générale +
-Wikidata), un persona (Leffy), un **banc d'essai** complet, et un budget mémoire de **5 Go**.
+**250 000 neurones, 300 millions de synapses**, environ **3 500 faits** (culture générale,
+informatique et cloud, moteurs, dictionnaire, Wikidata), **12 extraits de romans du domaine public**
+en mémoire de lecture, un persona (Leffy), un **banc d'essai** complet, et un budget mémoire de **5 Go**.
 
 Il retient une nouveauté en **un seul exemple**, la consolide **en dormant**, **n'oublie pas**
-l'ancien savoir, et **dit quand il ne sait pas**.
+l'ancien savoir, **cite ce qu'il a lu**, et face à l'inconnu il **suppose par analogie** (en le disant)
+ou **dit qu'il ne sait pas**.
+
+### Comment il répond (du plus sûr au moins sûr)
+
+| Niveau | Mécanisme | Affichage |
+|---|---|---|
+| Sûr | le cortex (chemin à impulsions) connaît la réponse | `[cortex 82 %]` |
+| Je crois | l'hippocampe reconnaît une question proche (similarité ≥ 0,85) | `[j'ai compris « … »]` |
+| J'ai lu | une phrase lue contient l'information de la question | `📖 D'après ce que j'ai lu dans « … »` |
+| Je suppose | analogie avec un souvenir proche, trou rempli par une réponse du même type | `🤔 Je ne suis pas sûr…, mais je dirais…` |
+| Je ne sais pas | rien de crédible | `🤔 Je ne sais pas répondre.` |
+
+**Supposition par analogie** (`analogie.rs`) : « Qui a écrit « Phèdre » ? » → modèle « Qui a écrit
+« Germinal » ? » → gabarit « « Phèdre » a été écrit par ___ » → les candidats sont les auteurs des
+souvenirs de même forme, et le réseau à impulsions choisit parmi eux (ici « Molière » : faux, mais du bon
+type, et annoncé comme une supposition). Une reformulation (« c'est quoi Docker ? ») reprend la réponse
+connue. `/bien` transforme une supposition juste en vrai souvenir.
+
+**Prudence** (`--prudence 0..1`, défaut 0,5) : 0 = il suppose dès qu'une analogie existe, 1 = jamais.
 
 ---
 
@@ -38,6 +58,7 @@ snn > Je m'appelle Leffy.
 | `--synapses K` | synapses par neurone | 1 200 |
 | `--lecture N` | neurones de projection lus par le cortex | 32 000 |
 | `--activite PCT` | activité cible de l'homéostasie (ex. `--activite 6`) | 4 % |
+| `--prudence P` | 0 = suppose souvent, 1 = ne suppose jamais | 0,5 |
 | `--ram GO` | budget mémoire (alerte si dépassé) | 5 |
 | `--epoques N` | époques de sommeil à la naissance | 8 |
 | `--threads N` | cœurs utilisés | tous |
@@ -113,9 +134,13 @@ Une fiche par ligne :
 | `10-conversation.jsonl` | conversation courante + pièges | rédigé, CC0 |
 | `15-moteurs.jsonl` | véhicules et moteurs thermiques | rédigé, CC0 |
 | `20-culture.jsonl` | culture générale (sciences, histoire, arts, maths…) | rédigé, CC0 |
+| `25-informatique.jsonl` | informatique générale, **cloud computing**, **programmation**, réseaux et sécurité, IA (111 fiches) | rédigé, CC0 |
 | `30-wikidata.jsonl` | pays, éléments, œuvres, tableaux, prix Nobel | **Wikidata, CC0**, source Q/P par fiche |
+| `35-dictionnaire.jsonl` | 291 définitions des mots les plus fréquents des romans | **lexèmes Wikidata, CC0** |
+| `textes/*.txt` | **12 extraits de romans et essais** (Madame Bovary, Le Rouge et le Noir, La Princesse de Clèves, Eugénie Grandet, Du côté de chez Swann, Notre-Dame de Paris, Les Misérables, Les Trois Mousquetaires, Jules Verne, Zadig, Descartes), ~250 000 caractères chacun | **domaine public**, Project Gutenberg |
 
-Régénérer : `python3 outils/generer_donnees.py` et `python3 outils/wikidata.py` (accès internet
+Régénérer : `python3 outils/generer_donnees.py`, `python3 outils/wikidata.py`,
+`python3 outils/dictionnaire.py` et `python3 outils/textes.py` (accès internet
 requis, environ 2 à 8 minutes ; une section qui dépasse le délai du serveur est ignorée, et vous pouvez
 relancer). `--seuil-celebrite N` règle le nombre de faits (plus bas = plus de faits = plus de vocabulaire).
 
@@ -133,7 +158,8 @@ en cours de discussion. L'ancien format texte `question = réponse` reste accept
 | `/sens mot = expression` | expliquer un mot inconnu par une expression connue (ex. `/sens ok = d'accord`, `/sens slt = salut`) |
 | `/corriger R` · `/bien` | corriger / renforcer la dernière réponse |
 | `/dormir` | consolider la mémoire |
-| `/lire fichier.jsonl` | apprendre un fichier |
+| `/lire fichier.jsonl` | apprendre un fichier de fiches |
+| `/lire livre.txt` | **lire un texte libre** (livre, notes, article) : ses phrases rejoignent la mémoire de lecture. Pour un PDF : exportez-le d'abord en `.txt` (Aperçu → Exporter) |
 | `/quiz N` · `/stats` · `/sauver` · `/quitter` | tester · état · sauvegarde · quitter |
 
 ---
@@ -152,12 +178,28 @@ question) et `bench/resume.json`. Le banc ne modifie pas `cerveau.snn`.
 | Sélectivité | couverture (% de questions auxquelles il répond) et précision quand il répond |
 | Calibration | exactitude par tranche de confiance du cortex, **ECE** |
 | **Apprentissage continu** | rappel après un seul exemple, après sommeil, et **oubli** de l'ancien savoir |
+| **Prudence** | pour prudence = 0 ; 0,25 ; 0,5 ; 0,75 ; 1 : abstentions, suppositions (et suppositions justes), affirmations fausses |
 | Efficacité | latence, impulsions, événements synaptiques, comparaison avec un calcul dense, énergie théorique (45 nm, Horowitz 2014) |
 
 **Une réponse est juste** si elle est identique à la référence une fois la casse, les accents et la
 ponctuation ignorés (exact match). Le F1 au niveau des mots mesure la proximité partielle.
 
+### Effet de la supposition et de la prudence (petit cerveau de test, sans Wikidata)
+
+| Prudence | Hors : abstentions | Hors : suppositions | dont justes | Hors : affirmations fausses |
+|---|---|---|---|---|
+| 0 | 30 % | 70 % | 3 % | **0 %** |
+| 0,5 | 35 % | 65 % | 3 % | **0 %** |
+| 1 | 100 % | 0 % | 0 % | **0 %** |
+
+Avec la supposition annoncée et le rappel plus strict (0,85), **les affirmations fausses passent de 43 % à 0 %** :
+ce qu'il ne sait pas est présenté comme une supposition ou comme « je ne sais pas ». Les suppositions justes
+restent rares, ce qui est attendu pour des faits isolés (une capitale ne se devine pas).
+
 ### Résultats mesurés (machine de test, 2 cœurs, 30 k neurones / 15 M synapses, 3 031 faits)
+
+*Mesures faites avant l'ajout de la supposition, de la lecture et du rappel plus strict : relancez
+`--bench` pour des chiffres à jour.*
 
 Naissance en 28 min (3 031/3 031 souvenirs consolidés), fichier `cerveau.snn` de 634 Mo.
 
@@ -224,6 +266,8 @@ TISSU À IMPULSIONS ──► population de projection ──► codes k-WTA ─
 | Codes k-WTA lus par le cortex | dérivés des **traces d'impulsions** |
 | Cortex de lecture | neurones **non impulsionnels** (sortie softmax en flottants), règle locale ; c'est la lecture classique d'une *liquid state machine* |
 | Hippocampe | **pas simulé en neurones** : produit scalaire des motifs d'entrée, calculé dans l'espace des mots avec un index inversé (mathématiquement presque équivalent, mais symbolique) ; quand il répond, il **restitue la réponse stockée** |
+| Mémoire de lecture | **symbolique** : recherche pondérée de la phrase lue la plus informative ; il **cite**, il ne comprend pas |
+| Supposition | gabarit construit **symboliquement** (alignement de mots) ; le **choix du candidat** est fait par le cortex à partir de l'activité du tissu à impulsions |
 | Perception (accents, casse), signal de nouveauté, garde-fou anti-boucle, seuils de décision | **règles symboliques** |
 | Cache des états pendant le sommeil | raccourci de calcul, exact car le tissu est fixe |
 

@@ -11,6 +11,8 @@ use crate::params::Params;
 use crate::reseau::{Etat, Tissu};
 use crate::rng::Rng;
 use crate::sauvegarde::{Ecrivain, Lecteur};
+use crate::analogie;
+use crate::lecture::Lecture;
 use crate::tokeniseur::{decouper, percevoir_phrase, recoller};
 
 pub const REP: u32 = 0;
@@ -18,7 +20,8 @@ pub const FIN: u32 = 1;
 const TAUX_SOMMEIL: f32 = 2.0;
 const TAUX_RAPIDE: f32 = 1.0;
 const TAILLE_LOT: usize = 256;
-pub const SEUIL_RAPPEL: f32 = 0.75;
+pub const SEUIL_RAPPEL: f32 = 0.85;
+pub const SEUIL_LECTURE: f32 = 0.75;
 pub const SEUIL_CONFIANCE: f32 = 0.40;
 pub const SOMMEIL_AUTO: usize = 5;
 const LONGUEUR_MAX: usize = 40;
@@ -28,6 +31,10 @@ const MAGIQUE: u32 = 0x534E_4E34; // "SNN4"
 pub enum Source {
     Cortex,
     Hippocampe,
+    /// Citation d'un texte lu (mémoire de lecture).
+    Lecture,
+    /// Supposition par analogie, présentée comme telle.
+    Supposition,
     Incertain,
 }
 
@@ -38,6 +45,8 @@ pub struct Reponse {
     pub confiance: f32,
     pub souvenir: Option<String>,
     pub inconnus: Vec<String>,
+    /// Question du souvenir qui a servi de modèle à une supposition.
+    pub analogie: Option<String>,
     /// Souvenir le plus proche et sa similarité (affiché avec SNN_DEBUG=1).
     pub plus_proche: Option<(String, f32)>,
     /// Mesures pour le banc d'essai.
@@ -67,6 +76,10 @@ pub struct Cerveau {
     alerte_ram: bool,
     /// Lexique appris par /sens : mot perçu → expression équivalente.
     pub synonymes: HashMap<String, String>,
+    /// Nombre de réponses contenant chaque mot (un mot rare = spécifique à un fait).
+    freq: HashMap<String, u32>,
+    /// Textes libres lus (romans, articles…).
+    pub lecture: Lecture,
 }
 
 // ---------- Fonctions « pures » (partageables entre threads) ----------
@@ -138,20 +151,95 @@ pub fn texte_de(mots: &[String], ids: &[u32]) -> String {
     recoller(&v)
 }
 
-/// Chaîne de décision complète : cortex → hippocampe → « je ne sais pas ».
+/// Tout ce qu'il faut pour répondre, en lecture seule (partageable entre threads).
+struct Vue<'a> {
+    t: &'a Tissu,
+    c: &'a Cortex,
+    mots: &'a [String],
+    index: &'a HashMap<String, u32>,
+    h: &'a Hippocampe,
+    connus: &'a HashSet<String>,
+    freq: &'a HashMap<String, u32>,
+    lecture: &'a Lecture,
+    prudence: f32,
+}
+
+/// Supposition par analogie (voir analogie.rs). Renvoie (texte, confiance, question modèle).
+///
+/// Comme un humain, il propose une réponse DU BON TYPE : les candidats pour
+/// le trou sont les réponses des souvenirs « frères » (autres capitales,
+/// autres auteurs, autres nombres…) ; le réseau à impulsions choisit parmi eux.
+fn supposer(v: &Vue, e: &mut Etat, question: &str) -> Option<(String, f32, String)> {
+    if v.prudence >= 1.0 {
+        return None;
+    }
+    let seuil = 0.25 + 0.5 * v.prudence;
+    let rare = |m: &str| v.freq.get(m).copied().unwrap_or(0) <= 10;
+    let proches = v.h.rappeler_k(question, 40, true);
+    let mut x = Vec::new();
+    for &(k, sim) in proches.iter().take(3) {
+        if sim < seuil {
+            break;
+        }
+        let ep = &v.h.episodes[k];
+        let r_mem = texte_de(v.mots, &ep.reponse);
+        let Some(g) = analogie::construire(question, &ep.question, &r_mem, rare) else { continue };
+        // Candidats : réponses propres des souvenirs frères, sauf celle du modèle.
+        let propre_modele = analogie::reponse_propre(&ep.question, &r_mem, rare);
+        let mut candidats: Vec<Vec<String>> = Vec::new();
+        for &(f, sf) in &proches {
+            let ef = &v.h.episodes[f];
+            if f == k || sf < seuil * 0.5 || !analogie::meme_forme(&ep.question, &ef.question) {
+                continue;
+            }
+            if let Some(c) = analogie::reponse_propre(&ef.question, &texte_de(v.mots, &ef.reponse), rare) {
+                if Some(&c) != propre_modele.as_ref() && !candidats.contains(&c) {
+                    candidats.push(c);
+                }
+            }
+        }
+        if !g.trous.is_empty() && candidats.is_empty() {
+            continue;
+        }
+        // Remplissage : un seul trou contigu est remplacé par une réponse candidate.
+        lire_question(v.t, e, question);
+        let mut sortie: Vec<String> = Vec::new();
+        let mut p_choix = 1.0f32;
+        let mut i = 0;
+        while i < g.jetons.len() {
+            if g.trous.contains(&i) {
+                v.t.caracteristiques(e, &mut x);
+                let p = v.c.probabilites(&x, &[REP, FIN], 1);
+                let score = |c: &Vec<String>| v.index.get(&c[0]).map_or(0.0, |&id| p[id as usize]);
+                let total: f32 = candidats.iter().map(score).sum::<f32>().max(1e-9);
+                let meilleur = candidats.iter().max_by(|a, b| score(a).partial_cmp(&score(b)).unwrap()).unwrap();
+                p_choix = score(meilleur) / total;
+                for m in meilleur {
+                    v.t.presenter_mot(e, m);
+                    sortie.push(m.clone());
+                }
+                while i < g.jetons.len() && g.trous.contains(&i) {
+                    i += 1;
+                }
+                continue;
+            }
+            v.t.presenter_mot(e, &g.jetons[i]);
+            sortie.push(g.jetons[i].clone());
+            i += 1;
+        }
+        let refs: Vec<&str> = sortie.iter().map(|s| s.as_str()).collect();
+        // Une supposition reste toujours moins sûre qu'un souvenir.
+        return Some((recoller(&refs), 0.8 * sim * p_choix, ep.question.clone()));
+    }
+    None
+}
+
+/// Chaîne de décision : cortex (sûr) → hippocampe (je crois) →
+/// supposition par analogie (je suppose) → « je ne sais pas ».
 /// Fonction pure (partageable entre threads). Renvoie aussi l'indice du
 /// souvenir rappelé, pour le renforcer.
-#[allow(clippy::too_many_arguments)]
-fn repondre_pur(
-    t: &Tissu,
-    c: &Cortex,
-    mots: &[String],
-    h: &Hippocampe,
-    connus: &HashSet<String>,
-    e: &mut Etat,
-    question: &str,
-    threads: usize,
-) -> (Reponse, Option<usize>) {
+fn repondre_pur(v: &Vue, e: &mut Etat, question: &str, threads: usize) -> (Reponse, Option<usize>) {
+    let (t, c, mots, h, connus) = (v.t, v.c, v.mots, v.h, v.connus);
     let debut = std::time::Instant::now();
     let (p0, s0) = (e.nb_pointes, e.nb_pas);
     let inconnus: Vec<String> = percevoir_phrase(question).into_iter().filter(|m| !connus.contains(m)).collect();
@@ -171,12 +259,32 @@ fn repondre_pur(
     } else {
         (texte_de(mots, &ids), Source::Incertain, conf, None)
     };
+    let (mut texte, mut source, mut confiance, mut souvenir) = (texte, source, confiance, souvenir);
+    let mut analogie = None;
+    if source == Source::Incertain {
+        if let Some((k, sc)) = v.lecture.chercher(question).filter(|&(_, sc)| sc >= SEUIL_LECTURE) {
+            let ps = &v.lecture.passages[k];
+            texte = ps.texte.clone();
+            source = Source::Lecture;
+            confiance = sc;
+            souvenir = Some(v.lecture.titres[ps.source as usize].clone());
+        }
+    }
+    if source == Source::Incertain {
+        if let Some((tx, cf, q)) = supposer(v, e, question) {
+            texte = tx;
+            source = Source::Supposition;
+            confiance = cf;
+            analogie = Some(q);
+        }
+    }
     let rep = Reponse {
         texte,
         source,
         confiance,
         souvenir,
         inconnus,
+        analogie,
         plus_proche,
         duree_ms: debut.elapsed().as_secs_f32() * 1000.0,
         impulsions: e.nb_pointes - p0,
@@ -216,6 +324,8 @@ impl Cerveau {
             activite: 0.0,
             alerte_ram: false,
             synonymes: HashMap::new(),
+            freq: HashMap::new(),
+            lecture: Lecture::default(),
         };
         c.id("<rep>");
         c.id("<fin>");
@@ -300,6 +410,14 @@ impl Cerveau {
             self.connus.insert(m);
         }
         let (k, nouveau, change) = self.hippocampe.memoriser(question, ids);
+        if change {
+            let mut vus = percevoir_phrase(reponse);
+            vus.sort();
+            vus.dedup();
+            for m in vus {
+                *self.freq.entry(m).or_default() += 1;
+            }
+        }
         self.caches.resize_with(self.hippocampe.episodes.len(), || None);
         if change {
             self.caches[k] = None;
@@ -479,16 +597,18 @@ impl Cerveau {
 
     pub fn repondre(&mut self, question: &str) -> Reponse {
         let question = &self.traduire(question);
-        let (rep, rappele) = repondre_pur(
-            &self.tissu,
-            &self.cortex,
-            &self.mots,
-            &self.hippocampe,
-            &self.connus,
-            &mut self.etat,
-            question,
-            self.p.threads,
-        );
+        let v = Vue {
+            t: &self.tissu,
+            c: &self.cortex,
+            mots: &self.mots,
+            index: &self.index,
+            h: &self.hippocampe,
+            connus: &self.connus,
+            freq: &self.freq,
+            lecture: &self.lecture,
+            prudence: self.p.prudence,
+        };
+        let (rep, rappele) = repondre_pur(&v, &mut self.etat, question, self.p.threads);
         if let Some(k) = rappele {
             self.hippocampe.episodes[k].force += 0.5;
         }
@@ -497,10 +617,21 @@ impl Cerveau {
 
     /// Répond à beaucoup de questions en parallèle (banc d'essai).
     pub fn repondre_lot(&self, questions: &[String]) -> Vec<Reponse> {
-        let (t, c, m, h, k, n) = (&self.tissu, &self.cortex, &self.mots, &self.hippocampe, &self.connus, self.p.n);
+        let v = Vue {
+            t: &self.tissu,
+            c: &self.cortex,
+            mots: &self.mots,
+            index: &self.index,
+            h: &self.hippocampe,
+            connus: &self.connus,
+            freq: &self.freq,
+            lecture: &self.lecture,
+            prudence: self.p.prudence,
+        };
+        let (v, n) = (&v, self.p.n);
         en_parallele(questions, self.p.threads, |paquet| {
             let mut e = Etat::nouveau(n);
-            paquet.iter().map(|q| repondre_pur(t, c, m, h, k, &mut e, q, 1).0).collect::<Vec<_>>()
+            paquet.iter().map(|q| repondre_pur(v, &mut e, q, 1).0).collect::<Vec<_>>()
         })
         .into_iter()
         .flatten()
@@ -573,6 +704,15 @@ impl Cerveau {
                 w.texte(a)?;
                 w.texte(b)?;
             }
+            w.u32(self.lecture.titres.len() as u32)?;
+            for t in &self.lecture.titres {
+                w.texte(t)?;
+            }
+            w.u32(self.lecture.passages.len() as u32)?;
+            for p in &self.lecture.passages {
+                w.texte(&p.texte)?;
+                w.u32(p.source as u32)?;
+            }
             w.0.flush()?;
         }
         std::fs::rename(tmp, chemin)
@@ -591,6 +731,7 @@ impl Cerveau {
             threads,
             ram_max_go,
             activite: 0.04,
+            prudence: 0.5,
         };
         let mut c = Cerveau::nouveau(p);
         c.tissu.seuil_base = r.f32s()?;
@@ -621,8 +762,15 @@ impl Cerveau {
             let force = r.f32()?;
             let consolide = r.u32()? != 0;
             c.connus.extend(percevoir_phrase(&question));
+            let mut vus = Vec::new();
             for &i in &reponse {
-                c.connus.extend(percevoir_phrase(&c.mots[i as usize]));
+                vus.extend(percevoir_phrase(&c.mots[i as usize]));
+            }
+            c.connus.extend(vus.iter().cloned());
+            vus.sort();
+            vus.dedup();
+            for m in vus {
+                *c.freq.entry(m).or_default() += 1;
             }
             c.hippocampe.ajouter_charge(question, reponse, force, consolide);
         }
@@ -632,6 +780,16 @@ impl Cerveau {
                 let (a, b) = (r.texte()?, r.texte()?);
                 c.connus.insert(a.clone());
                 c.synonymes.insert(a, b);
+            }
+        }
+        if let Ok(nt) = r.u32() {
+            for _ in 0..nt {
+                let t = r.texte()?;
+                c.lecture.titres.push(t);
+            }
+            for _ in 0..r.u32()? {
+                let (t, s) = (r.texte()?, r.u32()? as u16);
+                c.lecture.ajouter_passage(t, s);
             }
         }
         Ok(c)

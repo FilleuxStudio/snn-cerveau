@@ -5,6 +5,7 @@
   donnees/10-conversation.jsonl  conversation courante
   donnees/15-moteurs.jsonl       véhicules et moteurs thermiques (passion de Leffy)
   donnees/20-culture.jsonl       culture générale (rédigée à la main)
+  donnees/25-informatique.jsonl  informatique, cloud computing, programmation, réseaux, IA
 
 Schéma d'une fiche :
   id, categorie, question, reponse, variantes (jamais apprises : test de
@@ -665,9 +666,145 @@ for q in ["qui a écrit « La Joconde » ?", "quelle est la capitale de la Lune 
           "qui a peint la Seine ?", "quelle est la couleur de la gravité ?"]:
     K.append(fiche("culture", len(K) + 1, "piège", q, "cette question n'a pas de réponse.", split="piege"))
 
+
+# ======================================================================
+# 5. INFORMATIQUE, CLOUD ET PROGRAMMATION
+# ======================================================================
+I = []
+def inf(cat, q, r, *v, split="train"):
+    v = list(v)
+    t = tronquee(nfc(q))
+    if t and t.lower() not in [x.lower() for x in v]:
+        v.append(t)
+    I.append(fiche("info", len(I) + 1, cat, q, r, v, split))
+
+GEN, CLO, PRO, RES, IA_ = "informatique", "cloud", "programmation", "réseaux et sécurité", "intelligence artificielle"
+for q, r in [
+    ("qu'est-ce qu'un CPU ?", "le CPU, ou processeur, est la puce qui exécute les instructions des programmes."),
+    ("qu'est-ce qu'un GPU ?", "le GPU est un processeur graphique, spécialisé dans les calculs massivement parallèles."),
+    ("pourquoi utilise-t-on des GPU pour l'IA ?", "parce que les réseaux de neurones font d'énormes multiplications de matrices, que le GPU calcule en parallèle."),
+    ("quelle est la différence entre la RAM et le stockage ?", "la RAM est une mémoire rapide et temporaire, le stockage garde les données même éteint."),
+    ("quelle est la différence entre un SSD et un disque dur ?", "le SSD utilise de la mémoire flash, sans pièce mobile : il est bien plus rapide qu'un disque dur."),
+    ("qu'est-ce qu'un système d'exploitation ?", "c'est le logiciel qui gère le matériel et fait tourner les programmes, comme Windows, macOS ou Linux."),
+    ("qu'est-ce que le noyau d'un système d'exploitation ?", "le noyau est le cœur du système : il gère la mémoire, les processus et le matériel."),
+    ("qu'est-ce que Linux ?", "Linux est un noyau de système d'exploitation libre, très utilisé sur les serveurs."),
+    ("qu'est-ce qu'un bit ?", "un bit est la plus petite unité d'information : 0 ou 1."),
+    ("combien d'octets dans un kilooctet ?", "un kilooctet fait 1 000 octets, et un kibioctet 1 024 octets."),
+    ("qu'est-ce que l'ASCII ?", "l'ASCII est un ancien codage de 128 caractères, surtout pour l'anglais."),
+    ("qu'est-ce que l'Unicode ?", "l'Unicode est la norme qui attribue un numéro à presque tous les caractères du monde."),
+    ("qu'est-ce que l'UTF-8 ?", "l'UTF-8 est la façon la plus courante d'encoder l'Unicode en octets."),
+    ("qu'est-ce qu'un logiciel libre ?", "un logiciel libre peut être utilisé, étudié, modifié et redistribué librement."),
+    ("qu'est-ce que l'open source ?", "l'open source désigne un logiciel dont le code source est public."),
+    ("qu'est-ce qu'une architecture ARM ?", "ARM est une famille de processeurs économes en énergie, utilisée par les puces Apple M et les téléphones."),
+    ("quelle est la différence entre ARM et x86 ?", "x86 équipe la plupart des PC Intel et AMD, ARM est plus sobre et domine les téléphones et les Mac récents."),
+    ("qu'est-ce que la loi de Moore ?", "la loi de Moore observe que le nombre de transistors des puces doublait environ tous les deux ans."),
+    ("qui a écrit le premier programme informatique ?", "Ada Lovelace, au dix-neuvième siècle, pour la machine analytique de Charles Babbage."),
+    ("quel était l'un des premiers ordinateurs électroniques ?", "l'ENIAC, mis en service en 1945 aux États-Unis."),
+    ("qu'est-ce qu'un transistor ?", "un transistor est un minuscule interrupteur électronique, la brique de base des puces."),
+    ("qu'est-ce qu'une base de données ?", "une base de données stocke et organise des informations pour les retrouver facilement."),
+    ("qu'est-ce que SQL ?", "SQL est le langage qui sert à interroger les bases de données relationnelles."),
+    ("qu'est-ce qu'une API ?", "une API est une interface qui permet à des programmes de communiquer entre eux."),
+    ("qu'est-ce qu'un serveur ?", "un serveur est un ordinateur qui fournit des services à d'autres machines, les clients."),
+]: inf(GEN, q, r)
+for q, r in [
+    ("qu'est-ce que le cloud computing ?", "le cloud computing, c'est utiliser à distance, via internet, des serveurs, du stockage et des logiciels loués à la demande."),
+    ("qu'est-ce que le IaaS ?", "l'IaaS fournit l'infrastructure : machines virtuelles, réseau et stockage."),
+    ("qu'est-ce que le PaaS ?", "le PaaS fournit une plateforme prête pour déployer des applications sans gérer les serveurs."),
+    ("qu'est-ce que le SaaS ?", "le SaaS fournit un logiciel utilisable directement dans le navigateur, comme une messagerie en ligne."),
+    ("quels sont les principaux fournisseurs de cloud ?", "Amazon Web Services, Microsoft Azure et Google Cloud."),
+    ("qu'est-ce qu'AWS ?", "AWS, Amazon Web Services, est la plateforme de cloud d'Amazon."),
+    ("qu'est-ce qu'une machine virtuelle ?", "une machine virtuelle est un ordinateur simulé par logiciel sur une machine réelle."),
+    ("qu'est-ce que la virtualisation ?", "la virtualisation permet de faire tourner plusieurs systèmes isolés sur une même machine physique."),
+    ("qu'est-ce qu'un conteneur ?", "un conteneur emballe une application avec ses dépendances, en partageant le noyau de la machine."),
+    ("qu'est-ce que Docker ?", "Docker est l'outil le plus connu pour créer et lancer des conteneurs."),
+    ("qu'est-ce que Kubernetes ?", "Kubernetes orchestre des conteneurs : il les déploie, les répartit et les relance automatiquement."),
+    ("qu'est-ce que le serverless ?", "le serverless permet d'exécuter du code à la demande sans gérer de serveur, en payant à l'usage."),
+    ("qu'est-ce que la scalabilité ?", "la scalabilité est la capacité d'un système à supporter plus de charge en ajoutant des ressources."),
+    ("quelle est la différence entre scalabilité horizontale et verticale ?", "horizontale : ajouter des machines ; verticale : rendre une machine plus puissante."),
+    ("qu'est-ce qu'un CDN ?", "un CDN est un réseau de serveurs répartis dans le monde qui livre les contenus au plus près des utilisateurs."),
+    ("qu'est-ce qu'un data center ?", "un data center est un bâtiment qui héberge des milliers de serveurs."),
+    ("qu'est-ce que le cloud hybride ?", "le cloud hybride combine des serveurs internes et un cloud public."),
+    ("qu'est-ce que le stockage objet ?", "le stockage objet range des fichiers comme des objets avec un identifiant, comme Amazon S3."),
+    ("qu'est-ce qu'une zone de disponibilité ?", "c'est un ou plusieurs data centers isolés au sein d'une région cloud, pour résister aux pannes."),
+    ("qu'est-ce qu'un SLA ?", "un SLA est un engagement de niveau de service, par exemple 99,9 % de disponibilité."),
+    ("qu'est-ce que les microservices ?", "les microservices découpent une application en petits services indépendants qui communiquent par API."),
+    ("qu'est-ce que le DevOps ?", "le DevOps rapproche le développement et l'exploitation pour livrer plus souvent et plus sûrement."),
+    ("qu'est-ce que la CI/CD ?", "l'intégration et la livraison continues testent et déploient automatiquement chaque modification du code."),
+    ("qu'est-ce que l'infrastructure as code ?", "c'est décrire son infrastructure dans des fichiers de code, par exemple avec Terraform."),
+]: inf(CLO, q, r)
+for q, r in [
+    ("qu'est-ce qu'un langage de programmation ?", "c'est un langage formel pour écrire des instructions qu'un ordinateur peut exécuter."),
+    ("quelle est la différence entre un compilateur et un interpréteur ?", "le compilateur traduit tout le programme avant l'exécution, l'interpréteur l'exécute au fur et à mesure."),
+    ("qu'est-ce qu'une variable ?", "une variable est un nom qui désigne une valeur stockée en mémoire."),
+    ("qu'est-ce qu'une fonction ?", "une fonction est un bloc de code réutilisable qui prend des entrées et renvoie un résultat."),
+    ("qu'est-ce qu'une boucle ?", "une boucle répète des instructions tant qu'une condition est vraie."),
+    ("qu'est-ce qu'une condition ?", "une condition exécute du code seulement si un test est vrai, avec if ou else."),
+    ("qu'est-ce qu'un tableau en programmation ?", "un tableau est une suite d'éléments rangés les uns après les autres et accessibles par leur indice."),
+    ("qu'est-ce qu'une pile ?", "une pile est une structure où le dernier élément ajouté est le premier retiré."),
+    ("qu'est-ce qu'une file ?", "une file est une structure où le premier élément ajouté est le premier retiré."),
+    ("qu'est-ce qu'une table de hachage ?", "une table de hachage associe des clés à des valeurs, avec un accès très rapide."),
+    ("qu'est-ce qu'un arbre en informatique ?", "un arbre est une structure hiérarchique de nœuds, avec une racine et des branches."),
+    ("qu'est-ce qu'un graphe ?", "un graphe est un ensemble de nœuds reliés par des arêtes, comme un réseau routier."),
+    ("qu'est-ce que la récursivité ?", "une fonction récursive est une fonction qui s'appelle elle-même."),
+    ("qu'est-ce que la complexité d'un algorithme ?", "elle mesure comment le temps ou la mémoire nécessaires grandissent avec la taille des données."),
+    ("quelle est la complexité d'un bon tri ?", "un bon tri, comme le tri fusion, est en n log n."),
+    ("qu'est-ce que la programmation orientée objet ?", "c'est organiser le code en objets qui regroupent des données et des méthodes."),
+    ("qu'est-ce qu'une classe ?", "une classe est un modèle qui décrit les données et les méthodes d'un type d'objet."),
+    ("qu'est-ce que l'héritage ?", "l'héritage permet à une classe de reprendre les propriétés d'une autre."),
+    ("qu'est-ce que la programmation fonctionnelle ?", "c'est un style qui compose des fonctions pures, sans modifier d'état."),
+    ("quelle est la différence entre typage statique et dynamique ?", "en typage statique, les types sont vérifiés à la compilation ; en dynamique, pendant l'exécution."),
+    ("qu'est-ce qu'un ramasse-miettes ?", "le ramasse-miettes libère automatiquement la mémoire qui n'est plus utilisée."),
+    ("comment Rust gère-t-il la mémoire ?", "Rust utilise la possession et l'emprunt, vérifiés à la compilation, sans ramasse-miettes."),
+    ("qu'est-ce qu'un thread ?", "un thread est un fil d'exécution : un programme peut en avoir plusieurs en parallèle."),
+    ("qu'est-ce qu'un bug ?", "un bug est une erreur dans un programme qui le fait mal fonctionner."),
+    ("qu'est-ce que le débogage ?", "le débogage consiste à trouver et corriger les bugs."),
+    ("qu'est-ce que Git ?", "Git est un logiciel de gestion de versions, qui garde l'historique des modifications du code."),
+    ("qui a créé Git ?", "Linus Torvalds a créé Git en 2005."),
+    ("qu'est-ce que GitHub ?", "GitHub est une plateforme en ligne pour héberger et partager du code avec Git."),
+    ("qu'est-ce que Python ?", "Python est un langage simple et polyvalent, très utilisé en science des données et en IA."),
+    ("qu'est-ce que JavaScript ?", "JavaScript est le langage des pages web interactives, exécuté dans le navigateur."),
+    ("qu'est-ce que le langage C ?", "le C est un langage bas niveau créé dans les années 1970, base de nombreux systèmes."),
+    ("qui a créé le langage C ?", "Dennis Ritchie, aux laboratoires Bell."),
+    ("qu'est-ce que Java ?", "Java est un langage orienté objet dont les programmes tournent sur une machine virtuelle."),
+    ("qu'est-ce que HTML ?", "HTML est le langage qui décrit la structure des pages web."),
+    ("qu'est-ce que CSS ?", "CSS est le langage qui décrit l'apparence des pages web."),
+    ("quel langage est le plus sûr pour la mémoire ?", "Rust est conçu pour garantir la sûreté mémoire sans perdre en performance."),
+]: inf(PRO, q, r)
+for q, r in [
+    ("qu'est-ce qu'une adresse IP ?", "une adresse IP est l'identifiant d'une machine sur un réseau."),
+    ("qu'est-ce que le DNS ?", "le DNS traduit les noms de domaine, comme un nom de site, en adresses IP."),
+    ("qu'est-ce que HTTP ?", "HTTP est le protocole de communication du web."),
+    ("quelle est la différence entre HTTP et HTTPS ?", "HTTPS est la version chiffrée et sécurisée de HTTP."),
+    ("qu'est-ce que TCP/IP ?", "TCP/IP est l'ensemble de protocoles qui fait fonctionner internet."),
+    ("qu'est-ce qu'un routeur ?", "un routeur dirige les paquets de données entre les réseaux."),
+    ("qu'est-ce que le chiffrement ?", "le chiffrement rend des données illisibles sans la bonne clé."),
+    ("qu'est-ce qu'une fonction de hachage ?", "elle transforme des données en une empreinte de taille fixe, presque impossible à inverser."),
+    ("qu'est-ce qu'un pare-feu ?", "un pare-feu filtre le trafic réseau pour bloquer les connexions indésirables."),
+    ("qu'est-ce qu'un logiciel malveillant ?", "c'est un programme conçu pour nuire, comme un virus ou un rançongiciel."),
+    ("comment choisir un bon mot de passe ?", "long, unique pour chaque site, et idéalement géré par un gestionnaire de mots de passe."),
+    ("qu'est-ce que l'authentification à deux facteurs ?", "c'est prouver son identité avec deux éléments, par exemple un mot de passe et un code sur son téléphone."),
+]: inf(RES, q, r)
+for q, r in [
+    ("qu'est-ce que l'apprentissage automatique ?", "c'est permettre à un programme d'apprendre à partir d'exemples plutôt que de règles écrites à la main."),
+    ("qu'est-ce que l'apprentissage profond ?", "c'est l'apprentissage automatique avec des réseaux de neurones à nombreuses couches."),
+    ("qu'est-ce que la rétropropagation ?", "c'est l'algorithme qui calcule comment corriger chaque poids d'un réseau de neurones à partir de l'erreur."),
+    ("qu'est-ce que le surapprentissage ?", "c'est quand un modèle apprend ses exemples par cœur et généralise mal à de nouvelles données."),
+    ("qu'est-ce qu'un grand modèle de langage ?", "un grand modèle de langage, ou LLM, est un réseau de neurones entraîné sur d'énormes quantités de texte pour prédire le mot suivant."),
+    ("qu'est-ce qu'un token ?", "un token est un morceau de texte, souvent un mot ou une partie de mot, traité par un modèle de langage."),
+    ("qu'est-ce qu'un jeu de test ?", "ce sont des exemples mis de côté pendant l'entraînement pour mesurer la généralisation d'un modèle."),
+    ("qu'est-ce qu'un réseau de neurones récurrent ?", "c'est un réseau qui garde une mémoire de ce qu'il a vu, adapté aux séquences."),
+    ("qu'est-ce qu'un LSTM ?", "le LSTM est un réseau récurrent à mémoire longue, inventé en 1997."),
+    ("qu'est-ce qu'une puce neuromorphique ?", "c'est une puce qui imite le fonctionnement des neurones à impulsions, comme Loihi d'Intel."),
+]: inf(IA_, q, r)
+inf(GEN, "qu'est-ce qu'un FPGA ?", "un FPGA est une puce dont on peut reprogrammer les circuits.", split="hors")
+inf(CLO, "qu'est-ce que l'edge computing ?", "c'est traiter les données au plus près de l'endroit où elles sont produites, plutôt que dans un data center lointain.", split="hors")
+inf(PRO, "qui a créé le langage Rust ?", "Graydon Hoare l'a créé, puis Mozilla l'a développé.", split="hors")
+inf(RES, "qu'est-ce qu'un VPN ?", "un VPN crée un tunnel chiffré entre votre appareil et un serveur distant.", split="hors")
+
 if __name__ == "__main__":
     os.makedirs(SORTIE, exist_ok=True)
     ecrire("00-persona.jsonl", P)
     ecrire("10-conversation.jsonl", C)
     ecrire("15-moteurs.jsonl", M)
     ecrire("20-culture.jsonl", K)
+    ecrire("25-informatique.jsonl", I)

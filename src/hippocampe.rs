@@ -99,23 +99,34 @@ impl Hippocampe {
     /// Complétion de motif : retrouve le souvenir le plus proche d'un
     /// indice partiel ou bruité. Renvoie (indice, similarité cosinus).
     pub fn rappeler(&self, question: &str) -> Option<(usize, f32)> {
-        let mots = uniques(question);
+        self.rappeler_k(question, 1, false).into_iter().next()
+    }
+
+    /// Les k souvenirs les plus proches. Avec `ignorer_inconnus`, les mots
+    /// jamais vus sont mis de côté (utile pour chercher une analogie :
+    /// « capitale de la Lituanie » ressemble à « capitale de la Lettonie »).
+    pub fn rappeler_k(&self, question: &str, k: usize, ignorer_inconnus: bool) -> Vec<(usize, f32)> {
+        let mut mots = uniques(question);
+        if ignorer_inconnus {
+            mots.retain(|m| self.index.contains_key(m));
+        }
         if mots.is_empty() {
-            return None;
+            return Vec::new();
         }
         let mut scores: HashMap<u32, f32> = HashMap::new();
         for m in &mots {
             let w = self.poids(m);
             if let Some(liste) = self.index.get(m) {
-                for &k in liste {
-                    *scores.entry(k).or_default() += w * w;
+                for &e in liste {
+                    *scores.entry(e).or_default() += w * w;
                 }
             }
         }
         let nq = self.norme(&mots);
-        scores
-            .into_iter()
-            .map(|(k, s)| (k as usize, s / (nq * self.norme(&self.episodes[k as usize].mots))))
-            .max_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
+        let mut v: Vec<(usize, f32)> =
+            scores.into_iter().map(|(e, s)| (e as usize, s / (nq * self.norme(&self.episodes[e as usize].mots)))).collect();
+        v.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap().then(a.0.cmp(&b.0)));
+        v.truncate(k);
+        v
     }
 }
