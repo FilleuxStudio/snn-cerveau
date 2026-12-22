@@ -241,6 +241,8 @@ pub struct ModeleDeSoi {
     /// Contradictions repérées pendant le sommeil : (question, réponse A, réponse B).
     pub contradictions: Vec<(String, String, String)>,
     pub derniere: Option<Trace>,
+    /// Comment la mémoire de conversation a compris la dernière phrase (v4.5).
+    pub contexte: Vec<String>,
 }
 
 impl ModeleDeSoi {
@@ -274,7 +276,11 @@ impl ModeleDeSoi {
         let Some(t) = &self.derniere else {
             return "Je n'ai encore rien répondu : pose-moi d'abord une question.".into();
         };
-        let mut s = format!("Pour « {} » : ", t.question);
+        let mut s = String::new();
+        if !self.contexte.is_empty() {
+            s += &format!("D'après notre conversation, j'ai compris : {}. ", self.contexte.join(" ; "));
+        }
+        s += &format!("Pour « {} » : ", t.question);
         if t.cycles > 1 {
             s += &format!("J'ai réfléchi en {} étapes. ", t.cycles);
             if let Some(r) = &t.reformulee {

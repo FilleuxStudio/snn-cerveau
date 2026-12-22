@@ -15,6 +15,7 @@ use crate::analogie;
 use crate::lecture::Lecture;
 use crate::tokeniseur::{decouper, percevoir_phrase, recoller};
 use crate::conscience::{self, Candidat, Contexte, ModeleDeSoi, Trace};
+use crate::discours::Discours;
 
 pub const REP: u32 = 0;
 pub const FIN: u32 = 1;
@@ -89,6 +90,8 @@ pub struct Cerveau {
     recents: Vec<usize>,
     /// Modèle de soi (métacognition, compétences, dernière trace).
     pub soi: ModeleDeSoi,
+    /// Mémoire de la conversation (v4.5).
+    pub discours: Discours,
     /// Courbe d'apprentissage du dernier sommeil : (cycle, consolidés, total, jetons rejoués cumulés).
     pub courbe: Vec<(usize, usize, usize, u64)>,
 }
@@ -610,6 +613,7 @@ impl Cerveau {
             lecture: Lecture::default(),
             recents: Vec::new(),
             soi: ModeleDeSoi::default(),
+            discours: Discours::default(),
             courbe: Vec::new(),
         };
         c.id("<rep>");
@@ -1000,13 +1004,11 @@ impl Cerveau {
             let duree = t1.elapsed().as_secs_f32();
             // Auto-test : sur un gros cerveau, tester les 38 000 souvenirs simule le tissu
             // entier des heures durant ; un échantillon de 3 000 suffit pour savoir où on en est.
-            resultat = if n > 3000 {
-                let ech: Vec<usize> = (0..3000).map(|i| i * n / 3000).collect();
-                let (ok, m) = self.evaluer_indices_verbeux(&ech, verbeux);
-                (ok * n / m.max(1), n)
-            } else {
-                self.evaluer_indices_verbeux(&(0..n).collect::<Vec<_>>(), verbeux)
-            };
+            // Auto-test EXACT et rapide : grâce au cache des états du tissu, on vérifie que le
+            // cortex donne le bon mot à chaque position (avec une confiance suffisante). C'est
+            // exactement la condition pour que la génération mot à mot restitue la réponse, sans
+            // re-simuler le tissu : quelques minutes au lieu de plusieurs heures sur un gros cerveau.
+            resultat = self.evaluer_par_cache(verbeux);
             if verbeux {
                 println!(
                     "   💤 cycle {} : {} époques en {:.1} s, surprise {:.3}, consolidés {}/{}",
@@ -1041,6 +1043,61 @@ impl Cerveau {
             }
         }
         resultat
+    }
+
+    /// Le cortex restitue-t-il ce souvenir à l'identique ? (via le cache, sans simuler le tissu)
+    fn restitue(&self, k: usize) -> bool {
+        let (Some(Some(seq)), Some(ep)) = (self.caches.get(k), self.hippocampe.episodes.get(k)) else { return false };
+        for (pos, x) in seq.iter().enumerate() {
+            let cible = ep.reponse.get(pos).copied().unwrap_or(FIN) as usize;
+            let p = self.cortex.probabilites(x, &[REP], 1);
+            let (m, pm) = p.iter().enumerate().fold((0usize, -1.0f32), |a, (i, &v)| if v > a.1 { (i, v) } else { a });
+            if m != cible || pm < SEUIL_CONFIANCE {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Auto-test de tous les souvenirs par le cache (en parallèle, avec progression).
+    pub fn evaluer_par_cache(&mut self, verbeux: bool) -> (usize, usize) {
+        let n = self.hippocampe.episodes.len();
+        let idx: Vec<usize> = (0..n).collect();
+        let faits = std::sync::atomic::AtomicUsize::new(0);
+        let t0 = std::time::Instant::now();
+        let dernier = std::sync::Mutex::new(t0);
+        let res: Vec<(usize, bool)> = en_parallele(&idx, self.p.threads, |paquet| {
+            paquet
+                .iter()
+                .map(|&k| {
+                    let ok = self.restitue(k);
+                    let f = faits.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    if verbeux {
+                        if let Ok(mut d) = dernier.try_lock() {
+                            if d.elapsed().as_secs_f32() >= 3.0 {
+                                *d = std::time::Instant::now();
+                                let e = t0.elapsed().as_secs_f32();
+                                print!("\r   🧪 auto-test : {f}/{n} souvenirs ({:.0} %) · reste ≈ {}   ", 100.0 * f as f32 / n as f32, duree(e / f as f32 * (n - f) as f32));
+                                let _ = std::io::Write::flush(&mut std::io::stdout());
+                            }
+                        }
+                    }
+                    (k, ok)
+                })
+                .collect::<Vec<_>>()
+        })
+        .into_iter()
+        .flatten()
+        .collect();
+        if verbeux && t0.elapsed().as_secs_f32() >= 3.0 {
+            println!();
+        }
+        let mut ok = 0;
+        for (k, b) in res {
+            self.hippocampe.episodes[k].consolide = b;
+            ok += b as usize;
+        }
+        (ok, n)
     }
 
     /// Saillance d'un souvenir : 1 − probabilité minimale que le cortex donne
@@ -1470,6 +1527,14 @@ impl Cerveau {
             w.f32(self.soi.surprise)?;
             w.f32(self.soi.justesse)?;
             w.u64(self.soi.n_quiz)?;
+            // v4.5 : ce que l'interlocuteur a dit de lui
+            w.u32(0xD15C_0045)?;
+            w.u32(self.discours.faits.len() as u32)?;
+            for (k, cle, v) in &self.discours.faits {
+                w.texte(k)?;
+                w.texte(cle)?;
+                w.texte(v)?;
+            }
             w.0.flush()?;
         }
         std::fs::rename(tmp, chemin)
@@ -1581,6 +1646,12 @@ impl Cerveau {
             c.soi.surprise = r.f32()?;
             c.soi.justesse = r.f32()?;
             c.soi.n_quiz = r.u64()?;
+            if r.u32().ok() == Some(0xD15C_0045) {
+                for _ in 0..r.u32()? {
+                    let (k, cle, v) = (r.texte()?, r.texte()?, r.texte()?);
+                    c.discours.faits.push((k, cle, v));
+                }
+            }
         }
         Ok(c)
     }

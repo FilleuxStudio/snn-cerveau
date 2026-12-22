@@ -2,6 +2,7 @@ mod analogie;
 mod bench;
 mod cerveau;
 mod conscience;
+mod discours;
 mod cortex;
 mod donnees;
 mod hippocampe;
@@ -32,10 +33,11 @@ struct Options {
     bench_max: usize,
     bench_rapide: bool,
     lecture_explicite: bool,
+    sans_discours: bool,
 }
 
 fn lire_options() -> Options {
-    let mut o = Options { p: Params::default(), reinit: false, epoques: 8, eval: false, bench: false, bench_max: 600, bench_rapide: false, lecture_explicite: false };
+    let mut o = Options { p: Params::default(), reinit: false, epoques: 8, eval: false, bench: false, bench_max: 600, bench_rapide: false, lecture_explicite: false, sans_discours: false };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < args.len() {
@@ -70,6 +72,7 @@ fn lire_options() -> Options {
             "--epoques" => { o.epoques = val(i).expect("--epoques E"); i += 1; }
             "--graine" => { o.p.graine = val(i).expect("--graine G") as u64; i += 1; }
             "--sans-conscience" => o.p.conscience = false,
+            "--sans-discours" => o.sans_discours = true,
             "--reflexion" => { o.p.reflexion = val(i).expect("--reflexion K").max(1); i += 1; }
             "--auto-eval" => { o.p.auto_eval = val(i).expect("--auto-eval N"); i += 1; }
             a => println!("option inconnue ignorée : {a}"),
@@ -210,6 +213,8 @@ fn afficher_aide() {
   /pourquoi              expliquer comment j'ai trouvé ma dernière réponse (introspection)
   /conscience            mon modèle de moi-même : compétences, confiance, fatigue
   /contradictions        les contradictions repérées dans mes souvenirs
+  /contexte              de quoi on parle : entités, genre, adjectifs, ce que je sais de toi
+  /oublie                effacer la mémoire de la conversation
   /genSentance [N] [T]   inventer N questions et y répondre, puis N phrases libres
                          (T = température 0..1, 0,8 par défaut)
   /kill                  effacer toute la mémoire (demande confirmation)
@@ -304,7 +309,45 @@ fn afficher_reponse(rep: &cerveau::Reponse, ms: f32) {
     }
 }
 
+/// Vérifie la résolution des références sur les dialogues de test, sans cerveau.
+fn tester_discours() {
+    let dl = discours::charger_dialogues(&format!("{DOSSIER}/dialogues/dialogues.jsonl"));
+    let mut d = discours::Discours { lexique: discours::Lexique::charger(&format!("{DOSSIER}/lexique.tsv")), actif: true, ..Default::default() };
+    let (mut ok, mut n, mut direct_ok, mut direct_n) = (0, 0, 0, 0);
+    for x in &dl {
+        d.entites.clear();
+        d.faits.clear();
+        d.derniere_question = None;
+        let mut p = None;
+        for t in &x.tours {
+            p = Some(d.preparer(t));
+        }
+        let p = p.unwrap();
+        if let Some(q) = &x.attendu_question {
+            n += 1;
+            let bon = tokeniseur::percevoir_phrase(&p.question) == tokeniseur::percevoir_phrase(q);
+            ok += bon as usize;
+            if !bon {
+                println!("✗ [{}] {:?}\n    obtenu  : {}\n    attendu : {q}", x.genre, x.tours, p.question);
+            }
+        }
+        if let Some(m) = &x.contient {
+            direct_n += 1;
+            let bon = p.reponse_directe.as_ref().is_some_and(|r| r.to_lowercase().contains(&m.to_lowercase()));
+            direct_ok += bon as usize;
+            if !bon {
+                println!("✗ [{}] {:?} → {:?}", x.genre, x.tours, p.reponse_directe);
+            }
+        }
+    }
+    println!("Références : {ok}/{n} · interlocuteur : {direct_ok}/{direct_n}");
+}
+
 fn main() {
+    if std::env::args().any(|a| a == "--test-discours") {
+        tester_discours();
+        return;
+    }
     let o = lire_options();
     let mut c = if !o.reinit && Path::new(FICHIER).exists() {
         let t = Instant::now();
@@ -333,6 +376,9 @@ fn main() {
         naissance(&o)
     };
 
+    c.discours.lexique = discours::Lexique::charger(&format!("{DOSSIER}/lexique.tsv"));
+    c.discours.apprendre_propres(&c.mots);
+    c.discours.actif = !o.sans_discours;
     c.p.prudence = o.p.prudence;
     c.p.conscience = o.p.conscience;
     c.p.reflexion = o.p.reflexion;
@@ -423,6 +469,12 @@ fn main() {
                 }
                 "stats" => afficher_stats(&c),
                 "pourquoi" => println!("snn > 💭 {}", if c.p.conscience { c.soi.introspection() } else { "La conscience est désactivée (--sans-conscience).".into() }),
+                "contexte" => print!("{}", c.discours.resume()),
+                "oublie" => {
+                    c.discours.entites.clear();
+                    c.discours.faits.clear();
+                    println!("snn > D'accord, j'oublie notre conversation et ce que tu m'as dit de toi.");
+                }
                 "conscience" => print!("{}", c.soi.etat((c.nouveaux as f32 / SOMMEIL_AUTO as f32).min(1.0))),
                 "contradictions" => {
                     if c.soi.contradictions.is_empty() {
@@ -525,8 +577,21 @@ fn main() {
             continue;
         }
         let t = Instant::now();
-        let rep = c.repondre(ligne);
+        let prep = c.discours.preparer(ligne);
+        c.soi.contexte = prep.notes.clone();
+        if let Some(r) = prep.reponse_directe {
+            println!("snn > {r}   [mémoire de la conversation, {:.0} ms]", t.elapsed().as_secs_f32() * 1000.0);
+            der_q = Some(ligne.to_string());
+            der_r = Some(r);
+            continue;
+        }
+        if prep.question != ligne {
+            println!("      🔗 je comprends : « {} »", prep.question);
+        }
+        let rep = c.repondre(&prep.question);
         afficher_reponse(&rep, t.elapsed().as_secs_f32() * 1000.0);
+        c.discours.apres_reponse(&rep.texte, matches!(rep.source, Source::Cortex | Source::Hippocampe | Source::Lecture));
+        let ligne = prep.question.as_str();
         der_q = Some(ligne.to_string());
         der_r = Some(rep.texte);
     }

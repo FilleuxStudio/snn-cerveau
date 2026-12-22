@@ -1,4 +1,4 @@
-# 🧠 snn-cerveau v4 — « Leffy », avec une conscience fonctionnelle
+# 🧠 snn-cerveau v4.5 — « Leffy », conscience fonctionnelle et mémoire de conversation
 
 Un cerveau artificiel **à impulsions** (SNN) écrit en Rust **sans aucune dépendance** :
 **100 000 neurones et 30 millions de synapses** par défaut (réglage économe : **≤ 8 Go de RAM**,
@@ -68,6 +68,60 @@ Option `--sans-conscience` pour revenir au comportement de la v3, `--reflexion K
 | **v2** | Trop petit, trop peu de savoir | Architecture refondue pour **100 000 neurones / 100 M synapses**, normalisation 1/√K et homéostasie, codes creux k-WTA (traces rapide, lente, contexte), ~900 faits de culture générale, README scientifique. |
 | **v3** | Mémoire trop gourmande, pas de mesure, pas de personnalité | Synapses compactes (**5 octets** : cible + poids u8 avec table), population de lecture, **250 000 neurones / 300 M synapses dans 4–5 Go**. Persona **Leffy**. Format **JSONL normalisé** et sourcé, scripts **Wikidata** (CC0), dictionnaire, textes du domaine public. **Banc d'essai** (exactitude, macro, F1, abstention, calibration, un essai, oubli, énergie). **Supposition par analogie**, prudence, **mémoire de lecture** (citations), sieste rapide, `/kill`, `/stop`, `/genSentance`. Ensuite : jeu de données porté à **2 Mo par fichier** (reformulations, sans mention d'IA externe), **ajustement automatique au budget RAM**, barre de progression des états du tissu. |
 | **v4** | Seuils de décision fixés à la main ; aucune idée de sa propre fiabilité ; aucun moyen d'expliquer ses réponses ; naissance silencieuse pendant des heures sur un gros cerveau | **Conscience fonctionnelle** (`src/conscience.rs`) : espace de travail global (compétition et *ignition*), **modèle de soi** qui apprend quand se fier à chaque module (auto-évaluation pendant le sommeil, `/bien`, `/corriger`), attention qui module le rejeu, **réflexion** en plusieurs cycles (reformulation, mots-clés, vérification), distinction **familiarité / souvenir précis**. Introspection : `/pourquoi`, `/conscience`, `/contradictions`. **Mesuré** : généralisation 35 % → 55 %, erreurs affirmées 3,1 % → 2,4 %, calibration ×4 (§ 5 bis). Progression **en %** pendant les époques et l'auto-test, auto-test **par échantillon** (≈ 12× plus rapide sur un gros cerveau). Nouveaux réglages par défaut **économes** : 100 000 neurones, 30 M synapses, lecture 12 000, budget 8 Go. |
+| **v4.5** | Chaque question était traitée seule : « elle », « sa capitale », « et de l'Espagne ? » ou « comment je m'appelle ? » n'avaient aucun sens pour lui | **Mémoire de discours** (`src/discours.rs`) : repère les groupes nominaux (noms propres, noms, **genre et nombre**, **adjectifs** rattachés au bon nom) grâce à un lexique de 32 000 formes (lexèmes Wikidata) ; mémoire de travail à **saillance qui fuit** (comme un neurone LIF) ; **résolution** des pronoms sujets et compléments (il, elle, l'), de l'inversion (« est-elle sortie »), des possessifs (« sa capitale »), de « ça » et des **questions elliptiques** (« Et de l'Espagne ? ») ; **modèle de l'interlocuteur** (prénom, ville, âge, ce qu'il possède et ses couleurs, ses préférences, le nom de son chien…), gardé dans la sauvegarde. Commandes `/contexte`, `/oublie` ; `/pourquoi` explique aussi la résolution. Dialogues de test dans le banc d'essai. **Auto-test du sommeil exact et rapide** : il lit le cache des états du tissu au lieu de re-simuler le tissu (quelques minutes au lieu d'heures, sur tous les souvenirs). |
+
+### Nouveau en v4.5 : mémoire de la conversation
+
+```
+toi > J'ai une vieille Peugeot 205 rouge.
+toi > Elle a quel moteur ?
+      🔗 je comprends : « Ma Peugeot 205 a quel moteur ? »
+toi > De quelle couleur est ma voiture ?
+snn > Si tu parles de ta Peugeot 205 : elle est rouge.   [mémoire de la conversation]
+toi > Quelle est la capitale de l'Italie ?
+toi > Et de l'Espagne ?
+      🔗 je comprends : « Quelle est la capitale de l'Espagne ? »
+toi > Parlons de Porsche.
+toi > Qui l'a fondée ?
+      🔗 je comprends : « Qui a fondé Porsche ? »
+```
+
+Fonctionnement (`src/discours.rs`) :
+
+1. **Analyse** : chaque phrase est découpée en groupes nominaux (déterminant, noms ou noms propres,
+   adjectifs). Le genre et le nombre viennent du déterminant (« une », « la », « les »…) ou du
+   **lexique grammatical** `donnees/lexique.tsv` (32 000 formes de noms et d'adjectifs, lexèmes Wikidata,
+   CC0, régénéré par `python3 outils/lexique.py`). Les adjectifs sont rattachés au nom du groupe
+   (« une vieille 205 rouge ») ou au sujet après « est » (« ma voiture est rouge »).
+2. **Mémoire de travail** : chaque entité a une saillance qui monte de 1 quand on en parle (½ pour un nom
+   commun générique ou une réponse de Leffy) et **fuit** de 40 % à chaque tour, comme le potentiel d'un
+   neurone LIF. La plus saillante est le sujet en cours (`/contexte`).
+3. **Résolution** : le pronom est remplacé par l'entité la plus saillante dont le **genre et le nombre
+   s'accordent**, puis la question réécrite est envoyée au cerveau. Tout le reste (hippocampe, cortex,
+   conscience) en profite sans changement.
+4. **Interlocuteur** : ce que la personne dit d'elle est gardé à part (et sauvegardé), pour répondre aux
+   questions sur elle-même au lieu de « je ne peux pas le savoir ». `/oublie` l'efface.
+
+**Mesuré** (banc d'essai, même petit cerveau de test que la v4, 210 dialogues générés par
+`outils/dialogues.py`) :
+
+| Type | Dialogues | Références bien résolues | Bonnes réponses SANS mémoire | Bonnes réponses AVEC mémoire |
+|---|---|---|---|---|
+| complement | 40 | 100.0 % (40/40) | 2.5 % | 100.0 % |
+| ellipse | 40 | 100.0 % (40/40) | 97.5 % | 100.0 % |
+| interlocuteur | 100 | — | 0.0 % | 100.0 % |
+| possessif | 30 | 100.0 % (30/30) | 0.0 % | 100.0 % |
+| **Total** | 210 | | 19.0 % | 100.0 % |
+
+Sans mémoire, la seconde question (« Quelle est sa capitale ? », « Qui l'a fondé ? ») n'a pas de sens
+pour lui ; avec, la référence est retrouvée et la bonne réponse suit. Les ellipses marchaient déjà
+presque toutes sans mémoire : le titre ou le nom propre suffit à l'hippocampe. **Prudence** : ces dialogues
+sont construits sur des modèles de phrases que les règles connaissent. Une vraie conversation est plus
+variée, et le taux réel sera plus bas. Vérifiez sans cerveau avec `cargo run --release -- --test-discours`.
+
+Limites : les règles couvrent les formes les plus courantes du français parlé (pronoms sujets et
+compléments, inversion, possessifs, ellipses). Les références plus subtiles (« le premier », « l'autre »,
+les antécédents dans une phrase longue) ne sont pas encore traitées. `--sans-discours` désactive la brique.
 
 ---
 
@@ -75,7 +129,7 @@ Option `--sans-conscience` pour revenir au comportement de la v3, `--reflexion K
 
 ```bash
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh   # une seule fois
-cd snn-cerveau-v4
+cd snn-cerveau-v4.5
 cargo run --release              # 1er lancement : naissance + entraînement, puis discussion
 ```
 
@@ -115,6 +169,7 @@ snn > Je m'appelle Leffy.
 | `--sans-conscience` | comportement de la v3 (règles fixes) | — |
 | `--reflexion K` | cycles de réflexion maximum | 3 |
 | `--auto-eval N` | questions d'auto-évaluation par sommeil | 300 |
+| `--sans-discours` | désactive la mémoire de conversation (v4.5) | — |
 | `--epoques N` | époques de sommeil à la naissance | 8 |
 | `--threads N` | cœurs utilisés | tous |
 | `--eval` | restitution de tous les souvenirs | — |

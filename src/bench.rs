@@ -267,6 +267,56 @@ pub fn lancer(c: &mut Cerveau, fiches: &[Fiche], o: &OptionsBench) {
         ));
     }
 
+    // Mémoire de conversation (v4.5) : dialogues sur plusieurs tours.
+    let dialogues = crate::discours::charger_dialogues("donnees/dialogues/dialogues.jsonl");
+    let mut res_dialogues: Vec<(String, usize, usize, usize, usize, usize)> = Vec::new(); // type, n, résolues/attendues, justes avec, justes sans
+    if !dialogues.is_empty() {
+        println!("   ▶ mémoire de conversation ({} dialogues)…", dialogues.len());
+        let lexique = std::mem::take(&mut c.discours.lexique);
+        let mut d = crate::discours::Discours { lexique, propres: c.discours.propres.clone(), actif: true, ..Default::default() };
+        let mut finales = Vec::new(); // (question réécrite ou réponse directe, question brute)
+        let mut resolues = Vec::new();
+        for dl in &dialogues {
+            d.entites.clear();
+            d.faits.clear();
+            d.derniere_question = None;
+            let mut p = None;
+            for t in &dl.tours {
+                p = Some(d.preparer(t));
+            }
+            let p = p.unwrap();
+            resolues.push(dl.attendu_question.as_ref().map(|q| exact(&p.question, q)));
+            finales.push((p.question.clone(), p.reponse_directe.clone(), dl.tours.last().unwrap().clone()));
+        }
+        c.discours.lexique = std::mem::take(&mut d.lexique);
+        let avec: Vec<String> = finales.iter().map(|f| f.0.clone()).collect();
+        let sans: Vec<String> = finales.iter().map(|f| f.2.clone()).collect();
+        let r_avec = c.repondre_lot(&avec);
+        let r_sans = c.repondre_lot(&sans);
+        let juste = |dl: &crate::discours::Dialogue, rep: &str, src: Source| -> bool {
+            if let Some(m) = &dl.contient {
+                return rep.to_lowercase().contains(&m.to_lowercase()) && src != Source::Incertain;
+            }
+            dl.attendu_reponse.as_ref().is_some_and(|r| exact(rep, r)) && src != Source::Incertain
+        };
+        let mut par: BTreeMap<String, (usize, usize, usize, usize, usize)> = BTreeMap::new();
+        for (k, dl) in dialogues.iter().enumerate() {
+            let e = par.entry(dl.genre.clone()).or_default();
+            e.0 += 1;
+            if let Some(ok) = resolues[k] {
+                e.1 += ok as usize;
+                e.2 += 1;
+            }
+            let ok_avec = match &finales[k].1 {
+                Some(direct) => juste(dl, direct, Source::Hippocampe),
+                None => juste(dl, &r_avec[k].texte, r_avec[k].source),
+            };
+            e.3 += ok_avec as usize;
+            e.4 += juste(dl, &r_sans[k].texte, r_sans[k].source) as usize;
+        }
+        res_dialogues = par.into_iter().map(|(k, v)| (k, v.0, v.1, v.2, v.3, v.4)).collect();
+    }
+
     // Métacognition : la confiance annoncée prédit-elle la justesse ?
     let points: Vec<(f32, bool)> = l_memo
         .iter()
@@ -383,6 +433,21 @@ pub fn lancer(c: &mut Cerveau, fiches: &[Fiche], o: &OptionsBench) {
         let _ = writeln!(md, "| Généralisation sans / avec réflexion | {} → {} |", pct(*g1), pct(r_gen.exactitude()));
         let _ = writeln!(md, "| Hors : affirmations fausses sans / avec réflexion | {} → {} |", pct(*f1h), pct(1.0 - r_hors.exactitude()));
     }
+    if !res_dialogues.is_empty() {
+        let _ = writeln!(md, "\n## Mémoire de conversation (dialogues sur plusieurs tours)\n");
+        let _ = writeln!(md, "| Type | Dialogues | Références bien résolues | Bonnes réponses SANS mémoire | Bonnes réponses AVEC mémoire |\n|---|---|---|---|---|");
+        let (mut tn, mut tok, mut tav, mut tsa) = (0, 0, 0, 0);
+        for (k, n, ok, att, av, sa) in &res_dialogues {
+            let res = if *att > 0 { format!("{} ({ok}/{att})", pct(*ok as f32 / *att as f32)) } else { "—".into() };
+            let _ = writeln!(md, "| {k} | {n} | {res} | {} | {} |", pct(*sa as f32 / *n as f32), pct(*av as f32 / *n as f32));
+            tn += n;
+            tok += av;
+            tav += sa;
+            tsa += att;
+        }
+        let _ = tsa;
+        let _ = writeln!(md, "| **Total** | {tn} | | {} | {} |", pct(tav as f32 / tn.max(1) as f32), pct(tok as f32 / tn.max(1) as f32));
+    }
     if !courbe_naissance.is_empty() {
         let _ = writeln!(md, "\n### Courbe d'apprentissage (naissance)\n");
         let _ = writeln!(md, "| Cycle de sommeil | Consolidés | Jetons rejoués (cumul) |\n|---|---|---|");
@@ -465,6 +530,7 @@ pub fn lancer(c: &mut Cerveau, fiches: &[Fiche], o: &OptionsBench) {
     if let Some((part, res, justes, g1, f1h, cyc)) = &reflexion {
         let _ = write!(js, "\"reflexion\":{{\"part\":{part:.4},\"resolues\":{res},\"justes\":{justes},\"gen_sans\":{g1:.4},\"faux_hors_sans\":{f1h:.4},\"cycles\":{cyc:.3}}},");
     }
+    let _ = write!(js, "\"dialogues\":[{}],", res_dialogues.iter().map(|(k, n, ok, att, av, sa)| format!("{{\"type\":{},\"n\":{n},\"resolues\":{ok},\"attendues\":{att},\"avec\":{av},\"sans\":{sa}}}", echapper(k))).collect::<Vec<_>>().join(","));
     let _ = write!(js, "\"courbe\":[{}],", courbe_naissance.iter().map(|(cy, ok, n, j)| format!("[{cy},{ok},{n},{j}]")).collect::<Vec<_>>().join(","));
     let _ = write!(js, "\"ece\":{:.4},\"latence_ms\":{:.1},\"energie_snn_uj\":{:.3},\"energie_dense_uj\":{:.3}}}", ece, lat_moy, e_snn, e_dense);
     let ecrire = |nom: &str, contenu: &str| {
