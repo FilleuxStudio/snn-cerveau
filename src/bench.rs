@@ -463,6 +463,7 @@ pub fn lancer(c: &mut Cerveau, fiches: &[Fiche], o: &OptionsBench) {
         .cloned()
         .collect();
     let mut continu = None;
+    let mut sommeil: Option<crate::cerveau::BilanSommeil> = None;
     if !a_apprendre.is_empty() && !o.rapide {
         println!(
             "   ▶ apprentissage en un essai de {} faits nouveaux…",
@@ -474,8 +475,10 @@ pub fn lancer(c: &mut Cerveau, fiches: &[Fiche], o: &OptionsBench) {
         let l_un = evaluer(c, "un_essai", &a_apprendre);
         println!("   ▶ sommeil puis mesure de l'oubli…");
         let ts = Instant::now();
-        c.dormir(8, 3, false);
+        let bilan = c.sommeil_intelligent(false);
         let duree_sommeil = ts.elapsed().as_secs_f32();
+        println!("     sommeil intelligent : {bilan:?}");
+        sommeil = Some(bilan);
         let l_apres = evaluer(c, "apres_sommeil", &a_apprendre);
         let l_memo2 = evaluer(c, "memorisation_apres", &memo);
         continu = Some((
@@ -604,6 +607,11 @@ pub fn lancer(c: &mut Cerveau, fiches: &[Fiche], o: &OptionsBench) {
             ds,
             pct(apres.exactitude())
         );
+        if let Some(b) = &sommeil {
+            let _ = writeln!(md, "| Sommeil intelligent : nouveaux rangés dans le cortex | {}/{} en {} cycle(s) |", b.retenus, b.appris, b.cycles);
+            let _ = writeln!(md, "| Voisins surveillés / bousculés | {} / {} |", b.voisins, b.voisins_perdus);
+            let _ = writeln!(md, "| Travail du sommeil (jetons rejoués) | {} au lieu de {} pour un sommeil complet ({:.0}× moins) |", b.jetons, b.jetons_complet, b.jetons_complet as f32 / b.jetons.max(1) as f32);
+        }
         let _ = writeln!(
             md,
             "| Ancien savoir avant / après | {} → {} |",
@@ -855,6 +863,10 @@ pub fn lancer(c: &mut Cerveau, fiches: &[Fiche], o: &OptionsBench) {
             apres.exactitude(),
             r_memo.exactitude() - memo2.exactitude()
         );
+        let _ = write!(js, "\"duree_sommeil_s\":{:.2},", continu.as_ref().map_or(0.0, |c| c.3));
+        if let Some(b) = &sommeil {
+            let _ = write!(js, "\"sommeil\":{{\"appris\":{},\"retenus\":{},\"voisins\":{},\"voisins_perdus\":{},\"jetons\":{},\"jetons_complet\":{}}},", b.appris, b.retenus, b.voisins, b.voisins_perdus, b.jetons, b.jetons_complet);
+        }
     }
     let _ = write!(js, "\"prudence\":[");
     for (k, (pr, g, gs, a, s_, sj, af)) in balayage.iter().enumerate() {

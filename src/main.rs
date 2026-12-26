@@ -19,7 +19,7 @@ use std::io::{self, BufRead, Write};
 use std::path::Path;
 use std::time::Instant;
 
-use cerveau::{Cerveau, Source, SOMMEIL_AUTO};
+use cerveau::{Cerveau, Source, FATIGUE_FORTE, SEUIL_FATIGUE};
 use params::Params;
 
 const FICHIER: &str = "cerveau.snn";
@@ -234,7 +234,11 @@ fn naissance(o: &Options) -> Cerveau {
     );
     lire_textes(&mut c);
     c.p.semantique = o.p.semantique;
-    c.preparer_semantique(DOSSIER); // avant le sommeil : l'auto-évaluation apprend aussi à se fier au sens et au graphe
+    c.preparer_semantique(DOSSIER);
+    let a_ranger = c.nouveaux_souvenirs().len();
+    if a_ranger > 0 {
+        println!("   😴 J'ai encore {a_ranger} souvenir(s) de la dernière fois à ranger : je dormirai à la fin de notre discussion (ou /dormir).");
+    } // avant le sommeil : l'auto-évaluation apprend aussi à se fier au sens et au graphe
     c.dormir(o.epoques, 5, true);
     println!("   ✅ prêt en {:.0} s", t.elapsed().as_secs_f32());
     sauver(&c);
@@ -305,7 +309,8 @@ fn afficher_aide() {
   /sens mot = expression expliquer un mot (ex. /sens ok = d'accord)
   /corriger R            corriger ma dernière réponse
   /bien                  confirmer ma dernière réponse
-  /dormir                consolider la mémoire (rejeu)
+  /dormir                dormir : ranger ce que j'ai appris depuis le dernier sommeil (rapide)
+  /dormir complet        rejouer toute ma mémoire (long)
   /lire fichier           .jsonl ou .txt « question = réponse » : apprendre
                          .txt de texte libre (livre, notes…) : lire et retenir les phrases
   /quiz N                me tester sur N souvenirs au hasard
@@ -379,16 +384,43 @@ fn afficher_stats(c: &Cerveau) {
     );
 }
 
+/// v5.1 : plus de sieste automatique au milieu de la conversation. Leffy accumule une
+/// pression de sommeil ; s'il fatigue beaucoup, il le dit, et il dormira à la fin.
 fn sommeil_si_besoin(c: &mut Cerveau) {
-    if c.nouveaux >= SOMMEIL_AUTO {
-        println!(
-            "   😴 {} nouveaux souvenirs : petite sieste de consolidation...",
-            c.nouveaux
-        );
-        let t = Instant::now();
-        let (ok, n) = c.sieste();
-        println!("   😊 réveillé ({:.1} s) : {}/{} souvenirs testés consolidés (sommeil complet : /dormir)", t.elapsed().as_secs_f32(), ok, n);
+    if c.pression >= FATIGUE_FORTE && c.pression - 1.5 < FATIGUE_FORTE {
+        println!("snn > 🥱 J'ai appris beaucoup de choses d'un coup, je commence à fatiguer… On continue encore un peu, mais je dormirai bien ce soir ! (/dormir pour une sieste tout de suite)");
     }
+}
+
+/// Fin de conversation : s'il a appris quelque chose, Leffy va dormir pour le ranger.
+fn dormir_fin_de_conversation(c: &mut Cerveau) -> bool {
+    let n = c.nouveaux_souvenirs().len();
+    if n == 0 {
+        return false;
+    }
+    let choses = if n == 1 { "une chose".to_string() } else { format!("{n} choses") };
+    let humeur = if c.pression >= 2.0 * SEUIL_FATIGUE { "je suis vraiment fatigué" } else { "je suis un peu fatigué" };
+    println!("snn > 😴 J'ai appris {choses} pendant notre discussion, {humeur}… je vais dormir un peu pour bien les retenir.");
+    let b = c.sommeil_intelligent(true);
+    let economie = if b.jetons > 0 { b.jetons_complet as f32 / b.jetons as f32 } else { 0.0 };
+    println!(
+        "snn > 😊 Bien dormi ! J'ai retenu {}/{} nouvelles choses{}. ({:.1} s, {} voisins vérifiés, sans tout réapprendre : {:.0}× moins de travail qu'un sommeil complet)",
+        b.retenus,
+        b.appris,
+        if b.voisins_perdus > 0 { format!(" ({} anciens souvenirs un peu bousculés, je les rejouerai)", b.voisins_perdus) } else { String::new() },
+        b.duree,
+        b.voisins,
+        economie
+    );
+    sauver(c);
+    true
+}
+
+/// Phrases d'au revoir (fin de conversation).
+fn au_revoir(cle: &str) -> bool {
+    ["au revoir", "bonne nuit", "a plus", "a bientot", "a demain", "bye", "ciao", "salut je pars", "je dois y aller", "je dois partir", "je m en vais", "a la prochaine", "bonne soiree", "a tout a l heure"]
+        .iter()
+        .any(|f| cle == *f || cle.starts_with(&format!("{f} ")) || cle.ends_with(&format!(" {f}")))
 }
 
 fn afficher_reponse(rep: &cerveau::Reponse, ms: f32) {
@@ -642,7 +674,10 @@ fn main() {
             let reste = reste.trim();
             match nom {
                 "aide" | "help" => afficher_aide(),
-                "quitter" | "q" => break,
+                "quitter" | "q" => {
+                    dormir_fin_de_conversation(&mut c);
+                    break;
+                }
                 "stop" => {
                     println!("🛑 Arrêt immédiat, sans sauvegarde (ce qui a été appris depuis la dernière sauvegarde est perdu).");
                     std::process::exit(0);
@@ -737,7 +772,7 @@ fn main() {
                 "conscience" => print!(
                     "{}",
                     c.soi
-                        .etat((c.nouveaux as f32 / SOMMEIL_AUTO as f32).min(1.0))
+                        .etat(c.fatigue())
                 ),
                 "contradictions" => {
                     if c.soi.contradictions.is_empty() {
@@ -748,6 +783,11 @@ fn main() {
                     }
                 }
                 "sauver" => sauver(&c),
+                "dormir" if reste != "complet" => {
+                    if !dormir_fin_de_conversation(&mut c) {
+                        println!("snn > Je n'ai rien de nouveau à ranger. (/dormir complet pour rejouer toute ma mémoire)");
+                    }
+                }
                 "dormir" => {
                     let t = Instant::now();
                     let (ok, n) = c.dormir(8, 3, true);
@@ -882,6 +922,21 @@ fn main() {
             println!("snn > 💭 {}", c.soi.introspection());
             continue;
         }
+        if ["tu es fatigue", "es tu fatigue", "tu n es pas fatigue", "fatigue", "tu as sommeil", "tu veux dormir"].contains(&cle_q.as_str()) {
+            let n = c.nouveaux_souvenirs().len();
+            if n == 0 {
+                println!("snn > Non, je suis en forme : je n'ai rien de nouveau à ranger pour l'instant.");
+            } else {
+                println!(
+                    "snn > {} J'ai {n} nouveau{} souvenir{} à ranger (fatigue {:.0} %) : je dormirai à la fin de notre discussion.",
+                    if c.fatigue() >= 1.0 { "Oui, pas mal !" } else { "Un peu." },
+                    if n > 1 { "x" } else { "" },
+                    if n > 1 { "s" } else { "" },
+                    c.fatigue() * 100.0
+                );
+            }
+            continue;
+        }
         let t = Instant::now();
         let prep = c.discours.preparer(ligne);
         c.soi.contexte = prep.notes.clone();
@@ -906,6 +961,9 @@ fn main() {
                 Source::Cortex | Source::Hippocampe | Source::Lecture
             ),
         );
+        if au_revoir(&cle_q) {
+            dormir_fin_de_conversation(&mut c);
+        }
         let ligne = prep.question.as_str();
         der_q = Some(ligne.to_string());
         der_r = Some(rep.texte);

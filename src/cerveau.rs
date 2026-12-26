@@ -30,7 +30,11 @@ pub const SEUIL_CONFIANCE: f32 = 0.40;
 const REJEU_CONSOLIDES: f32 = 0.35;
 /// Arrêt des époques quand la surprise baisse de moins de 3 % (v5).
 const ARRET_EPOQUES: f32 = 0.03;
-pub const SOMMEIL_AUTO: usize = 5;
+/// Pression de sommeil (v5.1) à partir de laquelle Leffy se dit fatigué et
+/// va dormir à la fin de la conversation. Un fait nouveau ajoute 1 + sa surprise.
+pub const SEUIL_FATIGUE: f32 = 3.0;
+/// Pression à partir de laquelle il prévient qu'il fatigue, en pleine conversation.
+pub const FATIGUE_FORTE: f32 = 30.0;
 const LONGUEUR_MAX: usize = 40;
 const MAGIQUE: u32 = 0x534E_4E34; // "SNN4"
 
@@ -136,6 +140,8 @@ pub struct Cerveau {
     pub lecture: Lecture,
     /// Souvenirs appris depuis le dernier sommeil (pour la sieste rapide).
     recents: Vec<usize>,
+    /// Pression de sommeil (v5.1) : monte avec ce qu'il apprend, retombe en dormant.
+    pub pression: f32,
     /// Modèle de soi (métacognition, compétences, dernière trace).
     pub soi: ModeleDeSoi,
     /// Mémoire de la conversation (v4.5).
@@ -781,6 +787,24 @@ fn repondre_conscient(
     (rep, rappele, trace)
 }
 
+/// Bilan d'un sommeil intelligent.
+#[derive(Default, Debug)]
+pub struct BilanSommeil {
+    /// souvenirs à ranger (appris depuis le dernier sommeil)
+    pub appris: usize,
+    /// parmi eux, rangés dans le cortex au réveil
+    pub retenus: usize,
+    /// voisins surveillés (risque d'interférence)
+    pub voisins: usize,
+    /// voisins qui ont perdu leur consolidation (oubli)
+    pub voisins_perdus: usize,
+    pub cycles: usize,
+    /// jetons rejoués, et ce qu'aurait rejoué un sommeil complet (8 époques sur tout)
+    pub jetons: u64,
+    pub jetons_complet: u64,
+    pub duree: f32,
+}
+
 /// Une question d'auto-évaluation construite à partir d'un souvenir.
 struct Sonde {
     question: String,
@@ -845,6 +869,7 @@ impl Cerveau {
             freq: HashMap::new(),
             lecture: Lecture::default(),
             recents: Vec::new(),
+            pression: 0.0,
             soi: ModeleDeSoi::default(),
             discours: Discours::default(),
             memsem: MemoireSemantique::default(),
@@ -1184,40 +1209,134 @@ impl Cerveau {
         }
         self.nouveaux += 1;
         self.recents.push(k);
+        // Pression de sommeil : un fait nouveau et surprenant fatigue davantage.
+        self.pression += if nouveau { 1.0 + self.saillance(k) } else { 0.5 };
         nouveau
     }
 
     /// Sieste rapide : rejoue les souvenirs récents, entrelacés avec un
     /// échantillon d'anciens (anti-oubli), et ne teste que ceux-là.
-    /// Quelques secondes au lieu de plusieurs minutes pour un grand cerveau.
-    pub fn sieste(&mut self) -> (usize, usize) {
-        self.assurer_caches();
+    /// Fatigue entre 0 et 1 (pression de sommeil rapportée au double du seuil).
+    pub fn fatigue(&self) -> f32 {
+        (self.pression / (2.0 * SEUIL_FATIGUE)).min(1.0)
+    }
+
+    /// Souvenirs appris depuis le dernier sommeil.
+    pub fn nouveaux_souvenirs(&self) -> Vec<usize> {
+        let mut v = self.recents.clone();
+        v.sort();
+        v.dedup();
+        v
+    }
+
+    /// SOMMEIL INTELLIGENT (v5.1) : ne rejoue PAS tout. Seulement :
+    ///   - les souvenirs appris depuis le dernier sommeil (×3 tant qu'ils ne sont pas rangés) ;
+    ///   - leurs VOISINS (proches par les mots ou par le sens), les plus exposés aux interférences ;
+    ///   - un petit échantillon d'anciens souvenirs (répétition entrelacée, contre l'oubli).
+    /// Il vérifie ensuite que les nouveaux sont rangés ET que les voisins n'ont rien perdu ;
+    /// si un voisin a souffert, il est rejoué davantage au cycle suivant.
+    pub fn sommeil_intelligent(&mut self, verbeux: bool) -> BilanSommeil {
+        let t0 = std::time::Instant::now();
+        let nouveaux = self.nouveaux_souvenirs();
+        let mut bilan = BilanSommeil { appris: nouveaux.len(), ..Default::default() };
+        if nouveaux.is_empty() {
+            self.pression = 0.0;
+            return bilan;
+        }
+        // On en profite pour ranger aussi quelques anciens souvenirs encore mal consolidés (500 au plus).
+        let mut cibles = nouveaux.clone();
+        let deja: HashSet<usize> = nouveaux.iter().copied().collect();
+        cibles.extend((0..self.hippocampe.episodes.len()).filter(|k| !deja.contains(k) && !self.hippocampe.episodes[*k].consolide).take(500));
+        self.assurer_caches(); // seulement les nouveaux souvenirs : le reste est déjà en cache
         let n = self.hippocampe.episodes.len();
-        let mut recents = std::mem::take(&mut self.recents);
-        recents.sort();
-        recents.dedup();
-        let anciens: Vec<usize> = (0..300.min(n)).map(|_| self.rng.entier(n)).collect();
-        for e in 0..6 {
-            let mut jetons: Vec<(usize, usize)> = Vec::new();
-            for &k in &recents {
-                for _ in 0..3 {
+        let dans_cibles: HashSet<usize> = cibles.iter().copied().collect();
+        // Voisins : rappel par les mots et par le sens
+        let mut voisins: Vec<usize> = Vec::new();
+        for &k in &cibles {
+            let q = self.hippocampe.episodes[k].question.clone();
+            for (j, _) in self.hippocampe.rappeler_k(&q, 3, false) {
+                voisins.push(j);
+            }
+            if self.memsem.n == n {
+                for (j, _) in self.memsem.rappeler(&q, 3) {
+                    voisins.push(j);
+                }
+            }
+        }
+        voisins.sort();
+        voisins.dedup();
+        voisins.retain(|j| !dans_cibles.contains(j) && *j < n);
+        voisins.truncate(3000);
+        let voisins_avant: Vec<(usize, bool)> = voisins.iter().map(|&j| (j, self.hippocampe.episodes[j].consolide)).collect();
+        let anciens: Vec<usize> = (0..150.min(n)).map(|_| self.rng.entier(n)).filter(|j| !dans_cibles.contains(j)).collect();
+        let mut renforcer: HashSet<usize> = HashSet::new();
+        let mut rejoues: u64 = 0;
+        for cycle in 0..4 {
+            let mut jetons = Vec::new();
+            for &k in &cibles {
+                let rep = if self.hippocampe.episodes[k].consolide { 1 } else { 3 };
+                for _ in 0..rep {
                     jetons.extend(self.jetons_de(k));
                 }
             }
-            for &k in &anciens {
-                jetons.extend(self.jetons_de(k));
+            for &j in voisins.iter().chain(&anciens) {
+                for _ in 0..(1 + renforcer.contains(&j) as usize) {
+                    jetons.extend(self.jetons_de(j));
+                }
             }
-            self.rng.melanger(&mut jetons);
-            self.entrainer_jetons(&jetons, TAUX_SOMMEIL * (1.0 - 0.5 * e as f32 / 6.0));
+            let mut precedente = f32::MAX;
+            for e in 0..6 {
+                self.rng.melanger(&mut jetons);
+                let perte = self.entrainer_jetons(&jetons, TAUX_SOMMEIL * (1.0 - 0.5 * e as f32 / 6.0));
+                rejoues += jetons.len() as u64;
+                if verbeux {
+                    print!("\r   💤 je range mes souvenirs… cycle {} · époque {} · surprise {:.3}   ", cycle + 1, e + 1, perte);
+                    let _ = std::io::Write::flush(&mut std::io::stdout());
+                }
+                if e >= 2 && precedente - perte < ARRET_EPOQUES * precedente {
+                    break;
+                }
+                precedente = perte;
+            }
+            // Vérification exacte (par le cache) des nouveaux et des voisins
+            let mut ok_cibles = 0;
+            for &k in &cibles {
+                let b = self.restitue(k);
+                self.hippocampe.episodes[k].consolide = b;
+                ok_cibles += b as usize;
+            }
+            let _ = ok_cibles;
+            renforcer.clear();
+            let mut perdus = 0;
+            for &(j, avant) in &voisins_avant {
+                let b = self.restitue(j);
+                self.hippocampe.episodes[j].consolide = b;
+                if avant && !b {
+                    renforcer.insert(j);
+                    perdus += 1;
+                }
+            }
+            bilan.retenus = nouveaux.iter().filter(|&&k| self.hippocampe.episodes[k].consolide).count();
+            bilan.voisins_perdus = perdus;
+            bilan.cycles = cycle + 1;
+            if bilan.retenus == nouveaux.len() && perdus == 0 {
+                break;
+            }
         }
-        let mut a_tester = recents;
-        a_tester.extend(anciens.iter().take(100));
-        self.nouveaux = 0;
-        let r = self.evaluer_indices(&a_tester);
+        if verbeux {
+            println!();
+        }
+        bilan.voisins = voisins.len();
+        bilan.jetons = rejoues;
+        bilan.jetons_complet = self.hippocampe.episodes.iter().map(|e| e.reponse.len() as u64 + 1).sum::<u64>() * 8;
         if self.p.conscience {
-            self.introspecter((self.p.auto_eval / 2).max(50), false);
+            self.introspecter((self.p.auto_eval / 3).max(50), false);
         }
-        r
+        self.recents.clear();
+        self.nouveaux = 0;
+        self.pression = 0.0;
+        bilan.duree = t0.elapsed().as_secs_f32();
+        bilan
     }
 
     /// Sommeil : rejeu des souvenirs, priorisé vers ceux mal consolidés.
@@ -1347,6 +1466,7 @@ impl Cerveau {
         }
         self.nouveaux = 0;
         self.recents.clear();
+        self.pression = 0.0;
         if self.p.conscience {
             let t2 = std::time::Instant::now();
             let (justesse, surprise, contra) = self.introspecter(self.p.auto_eval, verbeux);
@@ -1823,7 +1943,7 @@ impl Cerveau {
             } else {
                 None
             },
-            fatigue: (self.nouveaux as f32 / SOMMEIL_AUTO as f32).min(1.0),
+            fatigue: self.fatigue(),
             reflexion: self.p.reflexion.max(1),
             sem: (self.p.semantique && self.memsem.n == self.hippocampe.episodes.len())
                 .then_some(&self.memsem),
@@ -1913,7 +2033,7 @@ impl Cerveau {
             } else {
                 None
             },
-            fatigue: (self.nouveaux as f32 / SOMMEIL_AUTO as f32).min(1.0),
+            fatigue: self.fatigue(),
             reflexion: self.p.reflexion.max(1),
             sem: (self.p.semantique && self.memsem.n == self.hippocampe.episodes.len())
                 .then_some(&self.memsem),
@@ -2045,6 +2165,13 @@ impl Cerveau {
                 w.texte(cle)?;
                 w.texte(v)?;
             }
+            // v5.1 : pression de sommeil et souvenirs pas encore rangés
+            w.u32(0x5011_0051)?;
+            w.f32(self.pression)?;
+            w.u32(self.recents.len() as u32)?;
+            for &k in &self.recents {
+                w.u32(k as u32)?;
+            }
             w.0.flush()?;
         }
         std::fs::rename(tmp, chemin)
@@ -2171,6 +2298,15 @@ impl Cerveau {
                 for _ in 0..r.u32()? {
                     let (k, cle, v) = (r.texte()?, r.texte()?, r.texte()?);
                     c.discours.faits.push((k, cle, v));
+                }
+                if r.u32().ok() == Some(0x5011_0051) {
+                    c.pression = r.f32()?;
+                    for _ in 0..r.u32()? {
+                        let k = r.u32()? as usize;
+                        if k < c.hippocampe.episodes.len() {
+                            c.recents.push(k);
+                        }
+                    }
                 }
             }
         }

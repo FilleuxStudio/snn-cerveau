@@ -1,4 +1,4 @@
-# 🧠 snn-cerveau v5 — « Leffy » : un cerveau à impulsions qui comprend, raisonne et converse
+# 🧠 snn-cerveau v5.1 — « Leffy » : un cerveau à impulsions qui comprend, raisonne, converse et dort intelligemment
 
 Un cerveau artificiel **à impulsions** (SNN) écrit en Rust **sans aucune dépendance** :
 **100 000 neurones et 30 millions de synapses** par défaut (réglage économe : **≤ 8 Go de RAM**,
@@ -70,6 +70,60 @@ Option `--sans-conscience` pour revenir au comportement de la v3, `--reflexion K
 | **v4** | Seuils de décision fixés à la main ; aucune idée de sa propre fiabilité ; aucun moyen d'expliquer ses réponses ; naissance silencieuse pendant des heures sur un gros cerveau | **Conscience fonctionnelle** (`src/conscience.rs`) : espace de travail global (compétition et *ignition*), **modèle de soi** qui apprend quand se fier à chaque module (auto-évaluation pendant le sommeil, `/bien`, `/corriger`), attention qui module le rejeu, **réflexion** en plusieurs cycles (reformulation, mots-clés, vérification), distinction **familiarité / souvenir précis**. Introspection : `/pourquoi`, `/conscience`, `/contradictions`. **Mesuré** : généralisation 35 % → 55 %, erreurs affirmées 3,1 % → 2,4 %, calibration ×4 (§ 5 bis). Progression **en %** pendant les époques et l'auto-test, auto-test **par échantillon** (≈ 12× plus rapide sur un gros cerveau). Nouveaux réglages par défaut **économes** : 100 000 neurones, 30 M synapses, lecture 12 000, budget 8 Go. |
 | **v4.5** | Chaque question était traitée seule : « elle », « sa capitale », « et de l'Espagne ? » ou « comment je m'appelle ? » n'avaient aucun sens pour lui | **Mémoire de discours** (`src/discours.rs`) : repère les groupes nominaux (noms propres, noms, **genre et nombre**, **adjectifs** rattachés au bon nom) grâce à un lexique de 32 000 formes (lexèmes Wikidata) ; mémoire de travail à **saillance qui fuit** (comme un neurone LIF) ; **résolution** des pronoms sujets et compléments (il, elle, l'), de l'inversion (« est-elle sortie »), des possessifs (« sa capitale »), de « ça » et des **questions elliptiques** (« Et de l'Espagne ? ») ; **modèle de l'interlocuteur** (prénom, ville, âge, ce qu'il possède et ses couleurs, ses préférences, le nom de son chien…), gardé dans la sauvegarde. Commandes `/contexte`, `/oublie` ; `/pourquoi` explique aussi la résolution. Dialogues de test dans le banc d'essai. **Auto-test du sommeil exact et rapide** : il lit le cache des états du tissu au lieu de re-simuler le tissu (quelques minutes au lieu d'heures, sur tous les souvenirs). |
 | **v5** | Aucun sens des mots (« fabrique » ≠ « produit »), aucune déduction (« le pays du constructeur de la Clio »), pas de oui/non ni de négation ; naissance gourmande | **Sémantique** (`src/semantique.rs`) : **vecteurs de sens** appris en une passe par indexation aléatoire (vecteurs creux ±1, sans rétropropagation) + morphologie + synonymes ; **rappel par le sens** dans l'espace de travail ; **graphe de 9 900 faits** (sujet → relation → objet) extrait des données, **raisonnement en chaîne**, **vérification oui/non** et **négation** ; nouveau module « raisonnement » dans la conscience. **Naissance optimisée** : cache des états **compact** (4 octets au lieu de 8 : −50 % de RAM pour le cache), rejeu échantillonné des souvenirs déjà consolidés, **arrêt anticipé** des époques. **Mesures en Python** (`outils/mesures.py`) : courbes d'apprentissage, compréhension, raisonnement, coûts (§ 5 ter). |
+| **v5.1** | Sieste automatique tous les 5 souvenirs, en pleine conversation, et chaque sommeil rejouait toute la mémoire | **Sommeil intelligent** : **pression de sommeil** (homéostasie, monte avec la surprise de chaque fait appris) ; Leffy dit qu'il est fatigué et **dort à la fin de la conversation** (au revoir, `/quitter`, `/dormir`) ; il ne rejoue que les **nouveaux souvenirs, leurs voisins** (proches par les mots ou le sens, risque d'interférence) et un petit échantillon d'anciens ; il vérifie que rien n'a été oublié et renforce un voisin bousculé. Ce qui reste à ranger est sauvegardé. `/dormir complet` pour tout rejouer. |
+
+### Nouveau en v5.1 : un sommeil intelligent
+
+Avant, Leffy faisait une sieste automatique tous les 5 nouveaux souvenirs, en pleine conversation. Maintenant
+il dort **comme un être vivant** : à la fin de la discussion, et seulement s'il a appris quelque chose.
+
+```
+toi > /apprendre Quelle est la couleur de la Ferrari de Dimitri ? = La Ferrari de Dimitri est rouge.
+toi > /apprendre Quel est le moteur de la 205 de Dimitri ? = La 205 de Dimitri a un moteur de 1,9 litre.
+toi > Tu es fatigué ?
+snn > Un peu. J'ai 2 nouveaux souvenirs à ranger (fatigue 65 %) : je dormirai à la fin de notre discussion.
+toi > Au revoir !
+snn > 😴 J'ai appris 2 choses pendant notre discussion, je suis un peu fatigué… je vais dormir un peu pour bien les retenir.
+snn > 😊 Bien dormi ! J'ai retenu 2/2 nouvelles choses. (… s, … voisins vérifiés, sans tout réapprendre)
+💾 sauvegardé
+```
+
+**Pression de sommeil (homéostasie).** Comme l'adénosine qui s'accumule dans le cerveau pendant l'éveil, une
+pression monte à chaque fait appris : `1 + surprise`, où la surprise est ce que le cortex ne savait pas encore
+prédire. Une correction ajoute ½. La fatigue (`pression / 2 × seuil`) devient un trait de la métacognition ;
+« tu es fatigué ? » reçoit une réponse vraie, tirée de cet état. Si la pression devient très forte en pleine
+conversation, Leffy le dit, mais il ne s'endort pas au milieu de la discussion.
+
+**Quand il dort.** À un au revoir (« au revoir », « bonne nuit », « à demain », « je dois y aller »…), à `/quitter`
+ou à `/dormir`, s'il a appris quelque chose depuis son dernier sommeil. Ce qui reste à ranger est sauvegardé :
+après un arrêt brutal, il s'en souvient au démarrage suivant.
+
+**Ce qu'il rejoue : pas tout.**
+1. les **nouveaux souvenirs** (3 fois tant qu'ils ne sont pas rangés dans le cortex) ;
+2. leurs **voisins**, proches par les mots ou par le sens. Ce sont eux que le nouvel apprentissage risque de
+   bousculer (interférence) ;
+3. un petit **échantillon d'anciens souvenirs** (répétition entrelacée, contre l'oubli) ;
+4. au passage, jusqu'à 500 anciens souvenirs encore mal consolidés.
+
+Il **vérifie** ensuite, de façon exacte et sans re-simuler le tissu, que les nouveaux sont rangés et que les voisins
+n'ont rien perdu. Un voisin bousculé est rejoué deux fois plus au cycle suivant (4 cycles au plus, avec arrêt
+anticipé des époques). Le tissu de neurones n'est simulé que pour les nouveaux souvenirs ; tout le reste est déjà
+en cache. `/dormir complet` rejoue toute la mémoire, comme avant.
+
+**Mesuré** (même cerveau de test, 1 050 souvenirs, 20 faits nouveaux appris en un exemple, puis sommeil) :
+
+| | v5 : sommeil complet | v5.1 : sommeil intelligent |
+|---|---|---|
+| Durée du sommeil | 235 s | **73 s** (3,2× plus court) |
+| Travail (jetons rejoués) | 101 464 | **15 714** (6× moins) |
+| Nouveaux faits rangés dans le cortex | 20/20 | 20/20, en 1 cycle |
+| Rappel des nouveaux faits après le sommeil | 100 % | 100 % |
+| Ancien savoir avant → après (oubli) | 100 % → 100 % | 100 % → 100 % (27 voisins vérifiés, 0 bousculé) |
+
+L'économie grandit avec la mémoire : avec les 38 000 souvenirs du jeu complet, un sommeil complet rejoue environ
+3,6 millions de jetons, alors qu'un sommeil intelligent après une conversation n'en rejoue que quelques dizaines
+de milliers. Le temps restant est surtout l'auto-évaluation de la conscience (`--auto-eval`, un tiers des
+questions pour un sommeil intelligent).
 
 ### Nouveau en v5 : comprendre le sens et raisonner
 
@@ -190,7 +244,7 @@ les antécédents dans une phrase longue) ne sont pas encore traitées. `--sans-
 
 ```bash
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh   # une seule fois
-cd snn-cerveau-v5
+cd snn-cerveau-v5.1
 cargo run --release              # 1er lancement : naissance + entraînement, puis discussion
 ```
 
