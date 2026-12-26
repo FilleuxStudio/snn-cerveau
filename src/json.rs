@@ -36,7 +36,10 @@ impl Json {
 }
 
 pub fn analyser(s: &str) -> Result<Json, String> {
-    let mut p = Analyseur { c: s.as_bytes(), i: 0 };
+    let mut p = Analyseur {
+        c: s.as_bytes(),
+        i: 0,
+    };
     let v = p.valeur()?;
     p.blancs();
     if p.i != p.c.len() {
@@ -62,7 +65,10 @@ impl<'a> Analyseur<'a> {
             self.i += 1;
             Ok(())
         } else {
-            Err(format!("« {} » attendu à la position {}", b as char, self.i))
+            Err(format!(
+                "« {} » attendu à la position {}",
+                b as char, self.i
+            ))
         }
     }
     fn valeur(&mut self) -> Result<Json, String> {
@@ -128,7 +134,12 @@ impl<'a> Analyseur<'a> {
             }
             Some(_) => {
                 let d = self.i;
-                while self.i < self.c.len() && matches!(self.c[self.i], b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9') {
+                while self.i < self.c.len()
+                    && matches!(
+                        self.c[self.i],
+                        b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9'
+                    )
+                {
                     self.i += 1;
                 }
                 std::str::from_utf8(&self.c[d..self.i])
@@ -143,7 +154,8 @@ impl<'a> Analyseur<'a> {
     fn hex4(&mut self) -> Result<u32, String> {
         let t = self.c.get(self.i..self.i + 4).ok_or("\\u incomplet")?;
         self.i += 4;
-        u32::from_str_radix(std::str::from_utf8(t).map_err(|e| e.to_string())?, 16).map_err(|e| e.to_string())
+        u32::from_str_radix(std::str::from_utf8(t).map_err(|e| e.to_string())?, 16)
+            .map_err(|e| e.to_string())
     }
     fn chaine(&mut self) -> Result<String, String> {
         self.attendre(b'"')?;
@@ -164,7 +176,8 @@ impl<'a> Analyseur<'a> {
                         b'f' => '\u{c}',
                         b'u' => {
                             let mut u = self.hex4()?;
-                            if (0xD800..0xDC00).contains(&u) && self.c[self.i..].starts_with(b"\\u") {
+                            if (0xD800..0xDC00).contains(&u) && self.c[self.i..].starts_with(b"\\u")
+                            {
                                 self.i += 2;
                                 let bas = self.hex4()?;
                                 u = 0x10000 + ((u - 0xD800) << 10) + (bas - 0xDC00);
@@ -205,7 +218,8 @@ mod tests {
     use super::*;
     #[test]
     fn lecture() {
-        let j = analyser(r#"{"id":"a1","q":"Qu\u00e9 ?","v":["x","y"],"n":3.5,"b":true,"z":null}"#).unwrap();
+        let j = analyser(r#"{"id":"a1","q":"Qu\u00e9 ?","v":["x","y"],"n":3.5,"b":true,"z":null}"#)
+            .unwrap();
         assert_eq!(j.texte_de("q").unwrap(), "Qué ?");
         assert_eq!(j.get("v").unwrap().liste().len(), 2);
     }

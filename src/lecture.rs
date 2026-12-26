@@ -37,7 +37,9 @@ fn phrases(paragraphe: &str) -> Vec<String> {
     let (mut v, mut debut) = (Vec::new(), 0);
     for i in 0..c.len() {
         let fin = matches!(c[i], '.' | '!' | '?' | '…');
-        let suite = c.get(i + 1).is_none_or(|x| x.is_whitespace()) && c.get(i + 2).is_none_or(|x| x.is_uppercase() || *x == '—' || *x == '«');
+        let suite = c.get(i + 1).is_none_or(|x| x.is_whitespace())
+            && c.get(i + 2)
+                .is_none_or(|x| x.is_uppercase() || *x == '—' || *x == '«');
         if fin && suite {
             v.push(c[debut..=i].iter().collect::<String>().trim().to_string());
             debut = i + 1;
@@ -69,7 +71,10 @@ impl Lecture {
         let source = self.titres.len() as u16;
         self.titres.push(titre.to_string());
         let mut n = 0;
-        for para in texte.split("\n\n").map(|p| p.split_whitespace().collect::<Vec<_>>().join(" ")) {
+        for para in texte
+            .split("\n\n")
+            .map(|p| p.split_whitespace().collect::<Vec<_>>().join(" "))
+        {
             if para.starts_with('#') {
                 continue;
             }
@@ -109,9 +114,12 @@ impl Lecture {
             .into_iter()
             .map(|(k, s)| (k as usize, s / total))
             .max_by(|a, b| {
-                a.1.partial_cmp(&b.1)
-                    .unwrap()
-                    .then(self.passages[b.0].texte.len().cmp(&self.passages[a.0].texte.len()))
+                a.1.partial_cmp(&b.1).unwrap().then(
+                    self.passages[b.0]
+                        .texte
+                        .len()
+                        .cmp(&self.passages[a.0].texte.len()),
+                )
             })
     }
 }

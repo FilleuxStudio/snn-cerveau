@@ -45,17 +45,28 @@ impl Lexique {
             for ligne in t.lines().filter(|x| !x.starts_with('#')) {
                 let c: Vec<&str> = ligne.split('\t').collect();
                 if c.len() >= 4 {
-                    let nature = if c[1] == "adj" { Nature::Adj } else { Nature::Nom };
+                    let nature = if c[1] == "adj" {
+                        Nature::Adj
+                    } else {
+                        Nature::Nom
+                    };
                     let g = c[2].chars().next().unwrap_or('?');
                     let n = c[3].chars().next().unwrap_or('?');
-                    l.formes.entry(c[0].to_string()).or_default().push((nature, g, n));
+                    l.formes
+                        .entry(c[0].to_string())
+                        .or_default()
+                        .push((nature, g, n));
                 }
             }
         }
         l
     }
     fn info(&self, mot: &str, nature: Nature) -> Option<(char, char)> {
-        self.formes.get(&mot.to_lowercase())?.iter().find(|e| e.0 == nature).map(|e| (e.1, e.2))
+        self.formes
+            .get(&mot.to_lowercase())?
+            .iter()
+            .find(|e| e.0 == nature)
+            .map(|e| (e.1, e.2))
     }
     fn est(&self, mot: &str, nature: Nature) -> bool {
         self.info(mot, nature).is_some()
@@ -65,13 +76,123 @@ impl Lexique {
 // ---------------------------------------------------------------- mots outils
 
 const FONCTION: &[&str] = &[
-    "je", "j'", "tu", "il", "elle", "on", "nous", "vous", "ils", "elles", "me", "m'", "te", "t'", "se", "s'", "le", "la", "les", "l'", "un",
-    "une", "des", "du", "de", "d'", "au", "aux", "à", "et", "ou", "mais", "donc", "que", "qu'", "qui", "quoi", "quel", "quelle", "quels",
-    "quelles", "comment", "où", "quand", "combien", "pourquoi", "est", "sont", "a", "ai", "as", "ont", "suis", "es", "était", "c'", "ce",
-    "cet", "cette", "ces", "mon", "ma", "mes", "ton", "ta", "tes", "son", "sa", "ses", "notre", "votre", "leur", "leurs", "en", "y", "ne",
-    "n'", "pas", "plus", "très", "dans", "pour", "par", "sur", "avec", "sans", "chez", "oui", "non", "bonjour", "salut", "merci", "ok",
-    "parle-moi", "dis-moi", "parlons", "est-ce", "qu'est-ce", "leffy", "ça", "cela", "ceci", "moi", "toi", "lui", "eux", "aussi", "bien",
-    "tout", "tous", "toute", "toutes", "si", "alors", "voilà", "là", "ici",
+    "je",
+    "j'",
+    "tu",
+    "il",
+    "elle",
+    "on",
+    "nous",
+    "vous",
+    "ils",
+    "elles",
+    "me",
+    "m'",
+    "te",
+    "t'",
+    "se",
+    "s'",
+    "le",
+    "la",
+    "les",
+    "l'",
+    "un",
+    "une",
+    "des",
+    "du",
+    "de",
+    "d'",
+    "au",
+    "aux",
+    "à",
+    "et",
+    "ou",
+    "mais",
+    "donc",
+    "que",
+    "qu'",
+    "qui",
+    "quoi",
+    "quel",
+    "quelle",
+    "quels",
+    "quelles",
+    "comment",
+    "où",
+    "quand",
+    "combien",
+    "pourquoi",
+    "est",
+    "sont",
+    "a",
+    "ai",
+    "as",
+    "ont",
+    "suis",
+    "es",
+    "était",
+    "c'",
+    "ce",
+    "cet",
+    "cette",
+    "ces",
+    "mon",
+    "ma",
+    "mes",
+    "ton",
+    "ta",
+    "tes",
+    "son",
+    "sa",
+    "ses",
+    "notre",
+    "votre",
+    "leur",
+    "leurs",
+    "en",
+    "y",
+    "ne",
+    "n'",
+    "pas",
+    "plus",
+    "très",
+    "dans",
+    "pour",
+    "par",
+    "sur",
+    "avec",
+    "sans",
+    "chez",
+    "oui",
+    "non",
+    "bonjour",
+    "salut",
+    "merci",
+    "ok",
+    "parle-moi",
+    "dis-moi",
+    "parlons",
+    "est-ce",
+    "qu'est-ce",
+    "leffy",
+    "ça",
+    "cela",
+    "ceci",
+    "moi",
+    "toi",
+    "lui",
+    "eux",
+    "aussi",
+    "bien",
+    "tout",
+    "tous",
+    "toute",
+    "toutes",
+    "si",
+    "alors",
+    "voilà",
+    "là",
+    "ici",
 ];
 
 fn fonction(m: &str) -> bool {
@@ -99,10 +220,13 @@ fn determinant(m: &str) -> Option<(char, char, bool, Personne)> {
     })
 }
 
-const PREPOSITIONS: &[&str] = &["de", "d'", "du", "des", "à", "au", "aux", "en", "dans", "pour", "sur", "avec", "chez", "par"];
+const PREPOSITIONS: &[&str] = &[
+    "de", "d'", "du", "des", "à", "au", "aux", "en", "dans", "pour", "sur", "avec", "chez", "par",
+];
 const COULEURS: &[&str] = &[
-    "rouge", "bleu", "bleue", "vert", "verte", "jaune", "noir", "noire", "blanc", "blanche", "gris", "grise", "orange", "rose", "violet",
-    "violette", "marron", "beige", "argent", "doré", "dorée", "bordeaux",
+    "rouge", "bleu", "bleue", "vert", "verte", "jaune", "noir", "noire", "blanc", "blanche",
+    "gris", "grise", "orange", "rose", "violet", "violette", "marron", "beige", "argent", "doré",
+    "dorée", "bordeaux",
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -177,7 +301,8 @@ impl Entite {
         }
     }
     fn accorde(&self, genre: char, nombre: char) -> bool {
-        (genre == '?' || self.genre == '?' || self.genre == genre) && (nombre == '?' || self.nombre == '?' || self.nombre == nombre)
+        (genre == '?' || self.genre == '?' || self.genre == genre)
+            && (nombre == '?' || self.nombre == '?' || self.nombre == nombre)
     }
 }
 
@@ -205,7 +330,16 @@ fn adjectif(lex: &Lexique, m: &str) -> bool {
     if lex.est(&b, Nature::Adj) {
         return true;
     }
-    for (suf, rep) in [("es", ""), ("s", ""), ("e", ""), ("euse", "eux"), ("ive", "if"), ("elle", "el"), ("enne", "en"), ("ère", "er")] {
+    for (suf, rep) in [
+        ("es", ""),
+        ("s", ""),
+        ("e", ""),
+        ("euse", "eux"),
+        ("ive", "if"),
+        ("elle", "el"),
+        ("enne", "en"),
+        ("ère", "er"),
+    ] {
         if let Some(r) = b.strip_suffix(suf) {
             if r.len() > 2 && lex.est(&format!("{r}{rep}"), Nature::Adj) {
                 return true;
@@ -236,7 +370,11 @@ pub fn analyser(jetons: &[String], lex: &Lexique, propres: &HashSet<String>) -> 
         if t == "\"" {
             if let Some(f) = (i + 1..jetons.len()).find(|&k| jetons[k] == "\"") {
                 let refs: Vec<&str> = jetons[i..=f].iter().map(|s| s.as_str()).collect();
-                let debut = if i > 0 && determinant(&jetons[i - 1]).is_some() { i - 1 } else { i };
+                let debut = if i > 0 && determinant(&jetons[i - 1]).is_some() {
+                    i - 1
+                } else {
+                    i
+                };
                 out.push(Mention {
                     debut,
                     fin: f + 1,
@@ -265,7 +403,13 @@ pub fn analyser(jetons: &[String], lex: &Lexique, propres: &HashSet<String>) -> 
                 }
                 // « Territoire de Belfort », « Corée du Nord », « Royaume des Pays-Bas »
                 let liaison = ["de", "du", "des", "d'"].contains(&m.to_lowercase().as_str());
-                if liaison && propre && !noms.is_empty() && j + 1 < jetons.len() && majuscule(&jetons[j + 1]) && !fonction(&jetons[j + 1]) {
+                if liaison
+                    && propre
+                    && !noms.is_empty()
+                    && j + 1 < jetons.len()
+                    && majuscule(&jetons[j + 1])
+                    && !fonction(&jetons[j + 1])
+                {
                     noms.push(m.clone());
                     j += 1;
                     continue;
@@ -273,13 +417,18 @@ pub fn analyser(jetons: &[String], lex: &Lexique, propres: &HashSet<String>) -> 
                 if fonction(m) && !(chiffre(m)) {
                     break;
                 }
-                let suivant_nominal = jetons.get(j + 1).is_some_and(|x| majuscule(x) || chiffre(x) || lex.est(x, Nature::Nom));
+                let suivant_nominal = jetons
+                    .get(j + 1)
+                    .is_some_and(|x| majuscule(x) || chiffre(x) || lex.est(x, Nature::Nom));
                 if majuscule(m) || chiffre(m) {
                     noms.push(m.clone());
                     propre = true;
                 } else if !noms.is_empty() && adjectif(lex, m) {
                     adjs.push(m.clone()); // adjectif postposé : « 205 rouge », « voiture rapide »
-                } else if noms.is_empty() && adjectif(lex, m) && (!lex.est(m, Nature::Nom) || suivant_nominal) {
+                } else if noms.is_empty()
+                    && adjectif(lex, m)
+                    && (!lex.est(m, Nature::Nom) || suivant_nominal)
+                {
                     adjs.push(m.clone()); // adjectif antéposé : « vieille 205 »
                 } else if lex.est(m, Nature::Nom) && tete.is_none() && !propre {
                     tete = Some(m.to_lowercase());
@@ -325,9 +474,14 @@ pub fn analyser(jetons: &[String], lex: &Lexique, propres: &HashSet<String>) -> 
         }
         // Nom propre sans déterminant : « Porsche », « Lyon », « Clint Eastwood »
         let initial = i == 0 || ["?", "!", ".", ":"].contains(&jetons[i - 1].as_str());
-        if (majuscule(t) && !fonction(t) && (!initial || propres.contains(t.as_str()))) && t != "Leffy" {
+        if (majuscule(t) && !fonction(t) && (!initial || propres.contains(t.as_str())))
+            && t != "Leffy"
+        {
             let mut j = i;
-            while j < jetons.len() && (majuscule(&jetons[j]) || (j > i && chiffre(&jetons[j]))) && !fonction(&jetons[j]) {
+            while j < jetons.len()
+                && (majuscule(&jetons[j]) || (j > i && chiffre(&jetons[j])))
+                && !fonction(&jetons[j])
+            {
                 j += 1;
             }
             let refs: Vec<&str> = jetons[i..j].iter().map(|s| s.as_str()).collect();
@@ -351,7 +505,10 @@ pub fn analyser(jetons: &[String], lex: &Lexique, propres: &HashSet<String>) -> 
     }
     // « ma voiture est rouge » : adjectif attribut rattaché au sujet
     for m in out.iter_mut() {
-        if m.fin + 1 < jetons.len() && ["est", "sont", "était"].contains(&jetons[m.fin].to_lowercase().as_str()) && adjectif(lex, &jetons[m.fin + 1]) {
+        if m.fin + 1 < jetons.len()
+            && ["est", "sont", "était"].contains(&jetons[m.fin].to_lowercase().as_str())
+            && adjectif(lex, &jetons[m.fin + 1])
+        {
             let a = jetons[m.fin + 1].clone();
             if !m.adjectifs.contains(&a) {
                 m.adjectifs.push(a);
@@ -392,7 +549,11 @@ impl Discours {
     /// Noms propres connus du cerveau (mots du vocabulaire qui n'existent qu'avec une majuscule).
     pub fn apprendre_propres(&mut self, mots: &[String]) {
         let minuscules: HashSet<String> = mots.iter().filter(|m| !majuscule(m)).cloned().collect();
-        self.propres = mots.iter().filter(|m| majuscule(m) && !minuscules.contains(&m.to_lowercase()) && !fonction(m)).cloned().collect();
+        self.propres = mots
+            .iter()
+            .filter(|m| majuscule(m) && !minuscules.contains(&m.to_lowercase()) && !fonction(m))
+            .cloned()
+            .collect();
     }
 
     /// Ajoute les mentions d'une phrase à la mémoire de travail.
@@ -408,8 +569,24 @@ impl Discours {
                 };
             }
             let article = match (m.det.as_deref(), possesseur) {
-                (_, Personne::Moi) => if m.nombre == 'p' { "mes" } else if m.genre == 'f' && !commence_par_voyelle(&m.noyau) { "ma" } else { "mon" },
-                (_, Personne::Toi) => if m.nombre == 'p' { "tes" } else if m.genre == 'f' && !commence_par_voyelle(&m.noyau) { "ta" } else { "ton" },
+                (_, Personne::Moi) => {
+                    if m.nombre == 'p' {
+                        "mes"
+                    } else if m.genre == 'f' && !commence_par_voyelle(&m.noyau) {
+                        "ma"
+                    } else {
+                        "mon"
+                    }
+                }
+                (_, Personne::Toi) => {
+                    if m.nombre == 'p' {
+                        "tes"
+                    } else if m.genre == 'f' && !commence_par_voyelle(&m.noyau) {
+                        "ta"
+                    } else {
+                        "ton"
+                    }
+                }
                 (None, _) => "",
                 (Some("le" | "du" | "au"), _) => "le",
                 (Some("la"), _) => "la",
@@ -423,10 +600,17 @@ impl Discours {
             // Même entité ? même noyau, ou même nom commun repris avec un défini / possessif
             let reprise = |e: &Entite| {
                 e.noyau.to_lowercase() == m.noyau.to_lowercase()
-                    || (!m.propre && m.tete.is_some() && e.tete == m.tete && !matches!(m.det.as_deref(), Some("un" | "une" | "des")))
+                    || (!m.propre
+                        && m.tete.is_some()
+                        && e.tete == m.tete
+                        && !matches!(m.det.as_deref(), Some("un" | "une" | "des")))
             };
             // Un nom commun générique (« la capitale ») compte moins qu'un nom propre ou un objet à soi.
-            let poids = if m.propre || possesseur != Personne::Aucun { poids } else { poids * 0.5 };
+            let poids = if m.propre || possesseur != Personne::Aucun {
+                poids
+            } else {
+                poids * 0.5
+            };
             if let Some(e) = self.entites.iter_mut().find(|e| reprise(e)) {
                 e.saillance = (e.saillance + poids).min(3.0);
                 e.dernier_tour = self.tour;
@@ -463,9 +647,15 @@ impl Discours {
     fn meilleure(&self, genre: char, nombre: char, exclure_tete: Option<&str>) -> Option<&Entite> {
         self.entites
             .iter()
-            .filter(|e| e.saillance >= 0.15 && e.accorde(genre, nombre) && e.possesseur != Personne::Toi)
+            .filter(|e| {
+                e.saillance >= 0.15 && e.accorde(genre, nombre) && e.possesseur != Personne::Toi
+            })
             .filter(|e| exclure_tete.is_none_or(|t| e.tete.as_deref() != Some(t)))
-            .max_by(|a, b| (a.saillance + 0.5 * a.propre as u8 as f32).partial_cmp(&(b.saillance + 0.5 * b.propre as u8 as f32)).unwrap())
+            .max_by(|a, b| {
+                (a.saillance + 0.5 * a.propre as u8 as f32)
+                    .partial_cmp(&(b.saillance + 0.5 * b.propre as u8 as f32))
+                    .unwrap()
+            })
     }
 
     /// Prépare une phrase de l'interlocuteur : résout les références, répond
@@ -475,8 +665,13 @@ impl Discours {
         for e in self.entites.iter_mut() {
             e.saillance *= FUITE;
         }
-        self.entites.retain(|e| e.saillance >= 0.05 || e.possesseur == Personne::Moi);
-        let mut prep = Preparation { question: phrase.to_string(), notes: Vec::new(), reponse_directe: None };
+        self.entites
+            .retain(|e| e.saillance >= 0.05 || e.possesseur == Personne::Moi);
+        let mut prep = Preparation {
+            question: phrase.to_string(),
+            notes: Vec::new(),
+            reponse_directe: None,
+        };
         if !self.actif {
             return prep;
         }
@@ -492,7 +687,10 @@ impl Discours {
         }
         // 2. ellipse : « Et de l'Espagne ? »
         let sortie = if let Some(r) = self.ellipse(&jetons) {
-            prep.notes.push(format!("question incomplète, complétée avec la précédente : « {} »", recoller(&r.iter().map(|s| s.as_str()).collect::<Vec<_>>())));
+            prep.notes.push(format!(
+                "question incomplète, complétée avec la précédente : « {} »",
+                recoller(&r.iter().map(|s| s.as_str()).collect::<Vec<_>>())
+            ));
             r
         } else {
             // 3. pronoms et possessifs
@@ -527,15 +725,33 @@ impl Discours {
         if bas.first().map(|s| s.as_str()) != Some("et") {
             return None;
         }
-        let reste: Vec<String> = jetons[1..].iter().filter(|t| !["?", "!", ".", ",", "alors"].contains(&t.to_lowercase().as_str())).cloned().collect();
+        let reste: Vec<String> = jetons[1..]
+            .iter()
+            .filter(|t| !["?", "!", ".", ",", "alors"].contains(&t.to_lowercase().as_str()))
+            .cloned()
+            .collect();
         let titre = reste.first().is_some_and(|t| t == "\"");
-        if reste.is_empty() || (reste.len() > 6 && !titre) || !titre && reste.iter().any(|t| ["toi", "vous", "moi", "lui", "elle", "eux", "après", "ensuite", "sinon"].contains(&t.to_lowercase().as_str())) {
+        if reste.is_empty()
+            || (reste.len() > 6 && !titre)
+            || !titre
+                && reste.iter().any(|t| {
+                    [
+                        "toi", "vous", "moi", "lui", "elle", "eux", "après", "ensuite", "sinon",
+                    ]
+                    .contains(&t.to_lowercase().as_str())
+                })
+        {
             return None;
         }
         let (ancienne, mentions) = self.derniere_question.as_ref()?;
         let m = mentions.last()?;
-        let nouvelle_prep = PREPOSITIONS.contains(&reste[0].to_lowercase().as_str()) || reste[0].to_lowercase() == "d'";
-        let (debut, fin) = if nouvelle_prep { (m.prep.unwrap_or(m.debut), m.fin) } else { (m.debut, m.fin) };
+        let nouvelle_prep = PREPOSITIONS.contains(&reste[0].to_lowercase().as_str())
+            || reste[0].to_lowercase() == "d'";
+        let (debut, fin) = if nouvelle_prep {
+            (m.prep.unwrap_or(m.debut), m.fin)
+        } else {
+            (m.debut, m.fin)
+        };
         let mut r: Vec<String> = ancienne[..debut].to_vec();
         r.extend(reste.iter().cloned());
         r.extend(ancienne[fin..].iter().cloned());
@@ -548,7 +764,11 @@ impl Discours {
         let bas = |k: usize| jetons[k].to_lowercase();
         while i < jetons.len() {
             let t = bas(i);
-            let suivant = if i + 1 < jetons.len() { bas(i + 1) } else { String::new() };
+            let suivant = if i + 1 < jetons.len() {
+                bas(i + 1)
+            } else {
+                String::new()
+            };
             // Sujet : « il », « elle », « ils », « elles » (pas « il y a », « il faut »…)
             let sujet = match t.as_str() {
                 "il" => Some(('m', 's')),
@@ -560,12 +780,16 @@ impl Discours {
                 _ => None,
             };
             if let Some((g, n)) = sujet {
-                let impersonnel = t == "il" && ["y", "faut", "fait", "pleut", "neige", "semble", "paraît"].contains(&suivant.as_str());
+                let impersonnel = t == "il"
+                    && ["y", "faut", "fait", "pleut", "neige", "semble", "paraît"]
+                        .contains(&suivant.as_str());
                 if !impersonnel {
                     if let Some(e) = self.meilleure(g, n, None) {
                         notes.push(format!("« {} » = « {} »", jetons[i], e.forme()));
                         let f = e.forme();
-                        if r.last().is_some_and(|p| p.to_lowercase() == "qu'") && !commence_par_voyelle(&f) {
+                        if r.last().is_some_and(|p| p.to_lowercase() == "qu'")
+                            && !commence_par_voyelle(&f)
+                        {
                             *r.last_mut().unwrap() = "que".into();
                         }
                         r.extend(decouper(&f));
@@ -597,7 +821,8 @@ impl Discours {
                 }
             }
             // Complément : « qui l'a fondé ? », « tu la connais ? »
-            if ["l'", "le", "la", "les"].contains(&t.as_str()) && verbe_conjugue(&suivant) && i > 0 {
+            if ["l'", "le", "la", "les"].contains(&t.as_str()) && verbe_conjugue(&suivant) && i > 0
+            {
                 let precedent = bas(i - 1);
                 if !PREPOSITIONS.contains(&precedent.as_str()) {
                     let (g, n) = match t.as_str() {
@@ -611,7 +836,9 @@ impl Discours {
                         let mut k = i + 1;
                         r.push(jetons[k].clone()); // le verbe
                         k += 1;
-                        if ["a", "as", "ont", "avait", "avais", "aurait"].contains(&bas(i + 1).as_str()) {
+                        if ["a", "as", "ont", "avait", "avais", "aurait"]
+                            .contains(&bas(i + 1).as_str())
+                        {
                             while k < jetons.len() && (participe(&bas(k)) || bas(k) == "été") {
                                 r.push(sans_accord(&jetons[k]));
                                 k += 1;
@@ -624,10 +851,16 @@ impl Discours {
                 }
             }
             // Possessif : « sa capitale » → « la capitale de l'Italie »
-            if ["son", "sa", "ses", "leur", "leurs"].contains(&t.as_str()) && i + 1 < jetons.len() && self.lexique.est(&suivant, Nature::Nom) {
+            if ["son", "sa", "ses", "leur", "leurs"].contains(&t.as_str())
+                && i + 1 < jetons.len()
+                && self.lexique.est(&suivant, Nature::Nom)
+            {
                 let nombre_poss = if t.starts_with("leur") { 'p' } else { '?' };
                 if let Some(e) = self.meilleure('?', nombre_poss, Some(&suivant)) {
-                    let (g, n) = self.lexique.info(&suivant, Nature::Nom).unwrap_or(('?', '?'));
+                    let (g, n) = self
+                        .lexique
+                        .info(&suivant, Nature::Nom)
+                        .unwrap_or(('?', '?'));
                     let pluriel = t == "ses" || t == "leurs" || n == 'p';
                     let art = if pluriel {
                         "les "
@@ -638,8 +871,19 @@ impl Discours {
                     } else {
                         "le "
                     };
-                    notes.push(format!("« {} {} » = « {}{} {} »", jetons[i], jetons[i + 1], art, jetons[i + 1], e.forme_de()));
-                    r.extend(decouper(&format!("{art}{} {}", jetons[i + 1], e.forme_de())));
+                    notes.push(format!(
+                        "« {} {} » = « {}{} {} »",
+                        jetons[i],
+                        jetons[i + 1],
+                        art,
+                        jetons[i + 1],
+                        e.forme_de()
+                    ));
+                    r.extend(decouper(&format!(
+                        "{art}{} {}",
+                        jetons[i + 1],
+                        e.forme_de()
+                    )));
                     i += 2;
                     continue;
                 }
@@ -664,7 +908,11 @@ impl Discours {
     fn noter(&mut self, cle: &str, valeur: &str) {
         let k = percevoir_phrase(cle).join(" ");
         self.faits.retain(|f| f.0 != k);
-        self.faits.push((k, cle.to_string(), valeur.trim().trim_end_matches(['.', '!']).to_string()));
+        self.faits.push((
+            k,
+            cle.to_string(),
+            valeur.trim().trim_end_matches(['.', '!']).to_string(),
+        ));
     }
 
     pub fn fait(&self, cle: &str) -> Option<&str> {
@@ -676,21 +924,41 @@ impl Discours {
         let bas = phrase.to_lowercase().replace('’', "'");
         let apres = |motif: &str| -> Option<String> {
             let i = bas.find(motif)?;
-            let reste = phrase[i + motif.len()..].trim().trim_end_matches(['.', '!', '?']).trim();
+            let reste = phrase[i + motif.len()..]
+                .trim()
+                .trim_end_matches(['.', '!', '?'])
+                .trim();
             (!reste.is_empty()).then(|| reste.to_string())
         };
         if bas.trim_end().ends_with('?') {
             return;
         }
-        for motif in ["je m'appelle ", "mon prénom est ", "mon prénom c'est ", "moi c'est "] {
+        for motif in [
+            "je m'appelle ",
+            "mon prénom est ",
+            "mon prénom c'est ",
+            "moi c'est ",
+        ] {
             if let Some(x) = apres(motif) {
-                let nom = x.split_whitespace().next().unwrap_or("").trim_end_matches([',', '.']).to_string();
+                let nom = x
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .trim_end_matches([',', '.'])
+                    .to_string();
                 if !nom.is_empty() {
                     self.noter("prénom", &nom);
                 }
             }
         }
-        for motif in ["j'habite à ", "j'habite au ", "j'habite en ", "je vis à ", "j'habite ", "je vis en "] {
+        for motif in [
+            "j'habite à ",
+            "j'habite au ",
+            "j'habite en ",
+            "je vis à ",
+            "j'habite ",
+            "je vis en ",
+        ] {
             if let Some(x) = apres(motif) {
                 self.noter("ville", &x);
                 break;
@@ -710,27 +978,56 @@ impl Discours {
                 continue;
             }
             let fin_groupe = fin_cle(jetons, x.debut + 1);
-            let cle_refs: Vec<&str> = jetons[x.debut + 1..fin_groupe].iter().map(|s| s.as_str()).collect();
+            let cle_refs: Vec<&str> = jetons[x.debut + 1..fin_groupe]
+                .iter()
+                .map(|s| s.as_str())
+                .collect();
             let cle = recoller(&cle_refs).to_lowercase();
             let suite: Vec<&str> = jetons[fin_groupe..].iter().map(|s| s.as_str()).collect();
             let s = suite.join(" ").to_lowercase();
-            if let Some(v) = s.strip_prefix("s' appelle ").or_else(|| s.strip_prefix("s'appelle ")) {
-                let original = jetons[fin_groupe..].iter().skip_while(|t| !t.eq_ignore_ascii_case("appelle")).skip(1).map(|s| s.as_str()).collect::<Vec<_>>();
+            if let Some(v) = s
+                .strip_prefix("s' appelle ")
+                .or_else(|| s.strip_prefix("s'appelle "))
+            {
+                let original = jetons[fin_groupe..]
+                    .iter()
+                    .skip_while(|t| !t.eq_ignore_ascii_case("appelle"))
+                    .skip(1)
+                    .map(|s| s.as_str())
+                    .collect::<Vec<_>>();
                 let _ = v;
                 self.noter(&format!("nom de {cle}"), &recoller(&original));
             } else if s.starts_with("est ") || s.starts_with("c' est ") {
-                let original: Vec<&str> = jetons[fin_groupe..].iter().skip_while(|t| !t.eq_ignore_ascii_case("est")).skip(1).map(|s| s.as_str()).collect();
+                let original: Vec<&str> = jetons[fin_groupe..]
+                    .iter()
+                    .skip_while(|t| !t.eq_ignore_ascii_case("est"))
+                    .skip(1)
+                    .map(|s| s.as_str())
+                    .collect();
                 let v = recoller(&original);
                 let v = v.trim_end_matches(['.', '!']).trim();
                 if !v.is_empty() {
-                    let premier = v.chars().next().map(|c| c.to_lowercase().to_string()).unwrap_or_default();
-                    self.noter(&cle, &format!("{premier}{}", &v[v.chars().next().map_or(0, |c| c.len_utf8())..]));
+                    let premier = v
+                        .chars()
+                        .next()
+                        .map(|c| c.to_lowercase().to_string())
+                        .unwrap_or_default();
+                    self.noter(
+                        &cle,
+                        &format!(
+                            "{premier}{}",
+                            &v[v.chars().next().map_or(0, |c| c.len_utf8())..]
+                        ),
+                    );
                 }
             }
         }
         // « j'ai une 205 rouge » : possession (retenue comme entité à moi)
         if bas.starts_with("j'ai ") || bas.contains(" j'ai ") {
-            for x in m.iter().filter(|x| matches!(x.det.as_deref(), Some("un" | "une" | "des"))) {
+            for x in m
+                .iter()
+                .filter(|x| matches!(x.det.as_deref(), Some("un" | "une" | "des")))
+            {
                 let mut x = x.clone();
                 x.possesseur = Personne::Moi;
                 self.retenir(&[x.clone()], 1.0, false);
@@ -747,43 +1044,89 @@ impl Discours {
     fn repondre_sur_lui(&self, phrase: &str, jetons: &[String]) -> Option<String> {
         let k = percevoir_phrase(phrase).join(" ");
         let contient = |m: &str| k.contains(m);
-        if contient("je m appelle") || contient("mon prenom") || contient("mon nom") || k == "qui suis je" {
+        if contient("je m appelle")
+            || contient("mon prenom")
+            || contient("mon nom")
+            || k == "qui suis je"
+        {
             return self.fait("prénom").map(|p| format!("Tu t'appelles {p}."));
         }
         if contient("j habite") || contient("je vis") || contient("ma ville") {
-            return self.fait("ville").map(|v| format!("Tu m'as dit que tu habites à {v}."));
+            return self
+                .fait("ville")
+                .map(|v| format!("Tu m'as dit que tu habites à {v}."));
         }
-        if (contient("quel age") || contient("mon age")) && (contient("j ai") || contient("ai je") || contient("mon age")) {
+        if (contient("quel age") || contient("mon age"))
+            && (contient("j ai") || contient("ai je") || contient("mon age"))
+        {
             return self.fait("âge").map(|a| format!("Tu as {a} ans."));
         }
         // Groupe « mon/ma/mes … » dans la question
         let m = analyser(jetons, &self.lexique, &self.propres);
         let x = m.iter().find(|x| x.possesseur == Personne::Moi)?;
-        let cle_refs: Vec<&str> = jetons[x.debut + 1..fin_cle(jetons, x.debut + 1)].iter().map(|s| s.as_str()).collect();
+        let cle_refs: Vec<&str> = jetons[x.debut + 1..fin_cle(jetons, x.debut + 1)]
+            .iter()
+            .map(|s| s.as_str())
+            .collect();
         let cle = recoller(&cle_refs).to_lowercase();
         let tete = x.tete.clone().unwrap_or_else(|| cle.clone());
-        let poss = |c: &str| if x.nombre == 'p' { "Tes" } else if x.genre == 'f' && !commence_par_voyelle(c) { "Ta" } else { "Ton" };
+        let poss = |c: &str| {
+            if x.nombre == 'p' {
+                "Tes"
+            } else if x.genre == 'f' && !commence_par_voyelle(c) {
+                "Ta"
+            } else {
+                "Ton"
+            }
+        };
         if contient("couleur") && !cle.contains("couleur") {
-            if let Some(e) = self.entites.iter().find(|e| e.possesseur == Personne::Moi && e.tete.as_deref() == Some(tete.as_str())) {
-                if let Some(c) = e.adjectifs.iter().find(|a| COULEURS.contains(&a.to_lowercase().as_str())) {
+            if let Some(e) = self
+                .entites
+                .iter()
+                .find(|e| e.possesseur == Personne::Moi && e.tete.as_deref() == Some(tete.as_str()))
+            {
+                if let Some(c) = e
+                    .adjectifs
+                    .iter()
+                    .find(|a| COULEURS.contains(&a.to_lowercase().as_str()))
+                {
                     return Some(format!("{} {} est {c}.", poss(&cle), cle));
                 }
             }
             if let Some(v) = self.fait(&format!("possession {tete}")) {
-                if let Some(c) = v.split_whitespace().find(|a| COULEURS.contains(&a.to_lowercase().as_str())) {
+                if let Some(c) = v
+                    .split_whitespace()
+                    .find(|a| COULEURS.contains(&a.to_lowercase().as_str()))
+                {
                     return Some(format!("{} {} est {c}.", poss(&cle), cle));
                 }
             }
             // « ma voiture » alors qu'on m'a parlé de « ma Peugeot 205 » : le dernier objet à toi qui a une couleur
-            if let Some(e) = self.entites.iter().filter(|e| e.possesseur == Personne::Moi).max_by_key(|e| e.dernier_tour) {
-                if let Some(c) = e.adjectifs.iter().find(|a| COULEURS.contains(&a.to_lowercase().as_str())) {
-                    return Some(format!("Si tu parles de {} : elle est {c}.", e.forme().replacen("ma ", "ta ", 1).replacen("mon ", "ton ", 1)));
+            if let Some(e) = self
+                .entites
+                .iter()
+                .filter(|e| e.possesseur == Personne::Moi)
+                .max_by_key(|e| e.dernier_tour)
+            {
+                if let Some(c) = e
+                    .adjectifs
+                    .iter()
+                    .find(|a| COULEURS.contains(&a.to_lowercase().as_str()))
+                {
+                    return Some(format!(
+                        "Si tu parles de {} : elle est {c}.",
+                        e.forme()
+                            .replacen("ma ", "ta ", 1)
+                            .replacen("mon ", "ton ", 1)
+                    ));
                 }
             }
             return None;
         }
         if contient("appelle") {
-            return self.fait(&format!("nom de {cle}")).map(|v| format!("{} {} s'appelle {v}.", poss(&cle), cle));
+            return self
+                .fait(&format!("nom de {cle}"))
+                .map(|v| format!("{} {} s'appelle {v}.", poss(&cle), cle));
         }
         if let Some(v) = self.fait(&cle) {
             return Some(format!("{} {} est {v}.", poss(&cle), cle));
@@ -811,7 +1154,11 @@ impl Discours {
                 ('f', _) => "féminin",
                 _ => "genre inconnu",
             };
-            let a = if x.adjectifs.is_empty() { String::new() } else { format!(", {}", x.adjectifs.join(", ")) };
+            let a = if x.adjectifs.is_empty() {
+                String::new()
+            } else {
+                format!(", {}", x.adjectifs.join(", "))
+            };
             let qui = match x.possesseur {
                 Personne::Moi => " — à toi",
                 Personne::Toi => " — à moi",
@@ -851,10 +1198,15 @@ fn fin_cle(jetons: &[String], debut: usize) -> usize {
 /// « est-elle » → ("est", "elle") ; « a-t-il » → ("a", "il")
 fn inversion(t: &str) -> Option<(String, String)> {
     let b = t.to_lowercase();
-    for pron in ["-t-il", "-t-elle", "-t-ils", "-t-elles", "-il", "-elle", "-ils", "-elles"] {
+    for pron in [
+        "-t-il", "-t-elle", "-t-ils", "-t-elles", "-il", "-elle", "-ils", "-elles",
+    ] {
         if let Some(v) = b.strip_suffix(pron) {
             if !v.is_empty() && !v.contains('-') {
-                let p = pron.trim_start_matches("-t").trim_start_matches('-').to_string();
+                let p = pron
+                    .trim_start_matches("-t")
+                    .trim_start_matches('-')
+                    .to_string();
                 return Some((t[..v.len()].to_string(), p));
             }
         }
@@ -863,13 +1215,34 @@ fn inversion(t: &str) -> Option<(String, String)> {
 }
 
 fn participe(m: &str) -> bool {
-    m.len() > 3 && ["é", "ée", "és", "ées", "i", "ie", "is", "ies", "u", "ue", "us", "it", "ite", "its", "ert", "erte", "int", "inte"].iter().any(|s| m.ends_with(s))
+    m.len() > 3
+        && [
+            "é", "ée", "és", "ées", "i", "ie", "is", "ies", "u", "ue", "us", "it", "ite", "its",
+            "ert", "erte", "int", "inte",
+        ]
+        .iter()
+        .any(|s| m.ends_with(s))
         && !fonction(m)
 }
 
 /// « fondée » → « fondé », « écrite » → « écrit » (après « a », pas d'accord)
 fn sans_accord(m: &str) -> String {
-    for (suf, rep) in [("ées", "é"), ("ée", "é"), ("és", "é"), ("ites", "it"), ("ite", "it"), ("its", "it"), ("ises", "is"), ("ise", "is"), ("ues", "u"), ("ue", "u"), ("ies", "i"), ("ie", "i"), ("intes", "int"), ("inte", "int")] {
+    for (suf, rep) in [
+        ("ées", "é"),
+        ("ée", "é"),
+        ("és", "é"),
+        ("ites", "it"),
+        ("ite", "it"),
+        ("its", "it"),
+        ("ises", "is"),
+        ("ise", "is"),
+        ("ues", "u"),
+        ("ue", "u"),
+        ("ies", "i"),
+        ("ie", "i"),
+        ("intes", "int"),
+        ("inte", "int"),
+    ] {
         if let Some(r) = m.strip_suffix(suf) {
             if r.len() >= 2 {
                 return format!("{r}{rep}");
@@ -880,8 +1253,34 @@ fn sans_accord(m: &str) -> String {
 }
 
 const VERBES: &[&str] = &[
-    "a", "as", "ont", "avait", "avais", "aurait", "est", "connais", "connait", "connaît", "aimes", "aime", "adores", "adore", "vois", "voit",
-    "trouves", "trouve", "préfères", "préfère", "conduis", "conduit", "répares", "répare", "utilises", "utilise", "recommandes", "conseilles",
+    "a",
+    "as",
+    "ont",
+    "avait",
+    "avais",
+    "aurait",
+    "est",
+    "connais",
+    "connait",
+    "connaît",
+    "aimes",
+    "aime",
+    "adores",
+    "adore",
+    "vois",
+    "voit",
+    "trouves",
+    "trouve",
+    "préfères",
+    "préfère",
+    "conduis",
+    "conduit",
+    "répares",
+    "répare",
+    "utilises",
+    "utilise",
+    "recommandes",
+    "conseilles",
 ];
 
 fn verbe_conjugue(m: &str) -> bool {
@@ -911,7 +1310,11 @@ mod tests {
     }
 
     fn d() -> Discours {
-        Discours { lexique: lex(), actif: true, ..Default::default() }
+        Discours {
+            lexique: lex(),
+            actif: true,
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -928,18 +1331,30 @@ mod tests {
     fn possessif_et_complement() {
         let mut x = d();
         x.preparer("Parle-moi de l'Italie.");
-        assert_eq!(x.preparer("Quelle est sa capitale ?").question, "Quelle est la capitale de l'Italie ?");
+        assert_eq!(
+            x.preparer("Quelle est sa capitale ?").question,
+            "Quelle est la capitale de l'Italie ?"
+        );
         x.preparer("Parlons de Porsche.");
-        assert_eq!(x.preparer("Qui l'a fondée ?").question, "Qui a fondé Porsche ?");
+        assert_eq!(
+            x.preparer("Qui l'a fondée ?").question,
+            "Qui a fondé Porsche ?"
+        );
     }
 
     #[test]
     fn ellipse() {
         let mut x = d();
         x.preparer("Quelle est la capitale de l'Italie ?");
-        assert_eq!(x.preparer("Et de l'Espagne ?").question, "Quelle est la capitale de l'Espagne ?");
+        assert_eq!(
+            x.preparer("Et de l'Espagne ?").question,
+            "Quelle est la capitale de l'Espagne ?"
+        );
         x.preparer("Qui a réalisé « Impitoyable » ?");
-        assert_eq!(x.preparer("Et « Titanic » ?").question, "Qui a réalisé « Titanic » ?");
+        assert_eq!(
+            x.preparer("Et « Titanic » ?").question,
+            "Qui a réalisé « Titanic » ?"
+        );
     }
 
     #[test]
@@ -949,10 +1364,30 @@ mod tests {
         x.preparer("J'ai une voiture rouge.");
         x.preparer("Ma couleur préférée est le vert.");
         x.preparer("Mon chien s'appelle Rex.");
-        assert_eq!(x.preparer("Comment je m'appelle ?").reponse_directe.as_deref(), Some("Tu t'appelles Dimitri."));
-        assert_eq!(x.preparer("De quelle couleur est ma voiture ?").reponse_directe.as_deref(), Some("Ta voiture est rouge."));
-        assert_eq!(x.preparer("Quelle est ma couleur préférée ?").reponse_directe.as_deref(), Some("Ta couleur préférée est le vert."));
-        assert_eq!(x.preparer("Comment s'appelle mon chien ?").reponse_directe.as_deref(), Some("Ton chien s'appelle Rex."));
+        assert_eq!(
+            x.preparer("Comment je m'appelle ?")
+                .reponse_directe
+                .as_deref(),
+            Some("Tu t'appelles Dimitri.")
+        );
+        assert_eq!(
+            x.preparer("De quelle couleur est ma voiture ?")
+                .reponse_directe
+                .as_deref(),
+            Some("Ta voiture est rouge.")
+        );
+        assert_eq!(
+            x.preparer("Quelle est ma couleur préférée ?")
+                .reponse_directe
+                .as_deref(),
+            Some("Ta couleur préférée est le vert.")
+        );
+        assert_eq!(
+            x.preparer("Comment s'appelle mon chien ?")
+                .reponse_directe
+                .as_deref(),
+            Some("Ton chien s'appelle Rex.")
+        );
     }
 }
 
@@ -966,12 +1401,22 @@ pub struct Dialogue {
 }
 
 pub fn charger_dialogues(chemin: &str) -> Vec<Dialogue> {
-    let Ok(t) = std::fs::read_to_string(chemin) else { return Vec::new() };
+    let Ok(t) = std::fs::read_to_string(chemin) else {
+        return Vec::new();
+    };
     t.lines()
         .filter_map(|l| crate::json::analyser(l).ok())
         .map(|j| Dialogue {
             genre: j.texte_de("type").unwrap_or_default(),
-            tours: j.get("tours").map(|x| x.liste().iter().filter_map(|t| t.texte().map(String::from)).collect()).unwrap_or_default(),
+            tours: j
+                .get("tours")
+                .map(|x| {
+                    x.liste()
+                        .iter()
+                        .filter_map(|t| t.texte().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default(),
             attendu_question: j.texte_de("attendu_question"),
             attendu_reponse: j.texte_de("attendu_reponse"),
             contient: j.texte_de("contient"),
@@ -986,11 +1431,18 @@ mod debogage {
     #[test]
     fn voir_mentions() {
         let lex = Lexique::charger("donnees/lexique.tsv");
-        for p in ["J'ai une vieille Peugeot 205 rouge.", "Elle a quel moteur ?"] {
+        for p in [
+            "J'ai une vieille Peugeot 205 rouge.",
+            "Elle a quel moteur ?",
+        ] {
             let j = decouper(p);
             println!("{p} → {:?}", analyser(&j, &lex, &HashSet::new()));
         }
-        let mut d = Discours { lexique: lex, actif: true, ..Default::default() };
+        let mut d = Discours {
+            lexique: lex,
+            actif: true,
+            ..Default::default()
+        };
         d.preparer("J'ai une vieille Peugeot 205 rouge.");
         println!("{}", d.preparer("Elle a quel moteur ?").question);
         println!("{}", d.resume());

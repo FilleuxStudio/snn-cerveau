@@ -5,17 +5,18 @@ use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::thread;
 
+use crate::analogie;
+use crate::conscience::{self, Candidat, Contexte, ModeleDeSoi, Trace};
 use crate::cortex::{Cortex, B};
+use crate::discours::Discours;
 use crate::hippocampe::{Code, Hippocampe};
+use crate::lecture::Lecture;
 use crate::params::Params;
 use crate::reseau::{Etat, Tissu};
 use crate::rng::Rng;
 use crate::sauvegarde::{Ecrivain, Lecteur};
-use crate::analogie;
-use crate::lecture::Lecture;
+use crate::semantique::{Graphe, MemoireSemantique};
 use crate::tokeniseur::{decouper, percevoir_phrase, recoller};
-use crate::conscience::{self, Candidat, Contexte, ModeleDeSoi, Trace};
-use crate::discours::Discours;
 
 pub const REP: u32 = 0;
 pub const FIN: u32 = 1;
@@ -25,6 +26,10 @@ const TAILLE_LOT: usize = 256;
 pub const SEUIL_RAPPEL: f32 = 0.85;
 pub const SEUIL_LECTURE: f32 = 0.75;
 pub const SEUIL_CONFIANCE: f32 = 0.40;
+/// Part des souvenirs déjà consolidés rejoués à chaque cycle après le premier (v5).
+const REJEU_CONSOLIDES: f32 = 0.35;
+/// Arrêt des époques quand la surprise baisse de moins de 3 % (v5).
+const ARRET_EPOQUES: f32 = 0.03;
 pub const SOMMEIL_AUTO: usize = 5;
 const LONGUEUR_MAX: usize = 40;
 const MAGIQUE: u32 = 0x534E_4E34; // "SNN4"
@@ -37,6 +42,8 @@ pub enum Source {
     Lecture,
     /// Supposition par analogie, présentée comme telle.
     Supposition,
+    /// Déduction sur le graphe de faits (v5).
+    Raisonnement,
     Incertain,
 }
 
@@ -64,7 +71,48 @@ pub struct Reponse {
 
 /// États du tissu pour chaque mot à prédire d'un souvenir (calculés une
 /// fois : le tissu étant fixe, rejouer un souvenir ne coûte que la lecture).
-type Sequence = Vec<Code>;
+/// v5 : stockage COMPACT, 4 octets par entrée au lieu de 8 : indice sur 17 bits
+/// + valeur (toujours ≥ 0) en bfloat16 sans signe sur 15 bits. Moitié moins de
+/// RAM, et un sommeil plus rapide (moins de mémoire à parcourir).
+struct Sequence {
+    debuts: Vec<u32>,
+    donnees: Vec<u32>,
+}
+
+const BITS_VALEUR: u32 = 15;
+/// Dimension maximale représentable (3 × lecture + 1 < 2^17).
+pub const DIM_MAX: usize = 1 << 17;
+
+impl Sequence {
+    fn de(codes: &[Code]) -> Self {
+        let mut debuts = Vec::with_capacity(codes.len() + 1);
+        let mut donnees = Vec::with_capacity(codes.iter().map(|c| c.len()).sum());
+        for c in codes {
+            debuts.push(donnees.len() as u32);
+            for &(i, v) in c {
+                let b = (v.max(0.0).to_bits().wrapping_add(0x8000)) >> 16;
+                donnees.push((i << BITS_VALEUR) | (b & 0x7FFF));
+            }
+        }
+        debuts.push(donnees.len() as u32);
+        Sequence { debuts, donnees }
+    }
+    fn len(&self) -> usize {
+        self.debuts.len() - 1
+    }
+    fn code(&self, pos: usize, out: &mut Code) {
+        out.clear();
+        let (a, b) = (self.debuts[pos] as usize, self.debuts[pos + 1] as usize);
+        out.extend(
+            self.donnees[a..b]
+                .iter()
+                .map(|&x| (x >> BITS_VALEUR, f32::from_bits((x & 0x7FFF) << 16))),
+        );
+    }
+    fn octets(&self) -> usize {
+        self.donnees.len() * 4 + self.debuts.len() * 4
+    }
+}
 
 pub struct Cerveau {
     pub p: Params,
@@ -92,8 +140,16 @@ pub struct Cerveau {
     pub soi: ModeleDeSoi,
     /// Mémoire de la conversation (v4.5).
     pub discours: Discours,
+    /// Sens des mots et des souvenirs (v5).
+    pub memsem: MemoireSemantique,
+    /// Graphe de faits (v5).
+    pub graphe: Graphe,
+    /// Paires de synonymes (donnees/synonymes.tsv), pour l'auto-évaluation.
+    pub syn_sens: HashMap<String, String>,
     /// Courbe d'apprentissage du dernier sommeil : (cycle, consolidés, total, jetons rejoués cumulés).
     pub courbe: Vec<(usize, usize, usize, u64)>,
+    /// Surprise moyenne par époque : (cycle, époque, surprise).
+    pub pertes: Vec<(usize, usize, f32)>,
 }
 
 // ---------- Fonctions « pures » (partageables entre threads) ----------
@@ -118,16 +174,30 @@ fn sequence(t: &Tissu, e: &mut Etat, mots: &[String], question: &str, reponse: &
             t.presenter_mot(e, &mots[reponse[k] as usize]);
         }
     }
-    seq
+    Sequence::de(&seq)
 }
 
 /// Le cortex produit la réponse mot à mot. Confiance = probabilité minimale.
-fn generer(t: &Tissu, c: &Cortex, mots: &[String], e: &mut Etat, question: &str, threads: usize) -> (Vec<u32>, f32) {
+fn generer(
+    t: &Tissu,
+    c: &Cortex,
+    mots: &[String],
+    e: &mut Etat,
+    question: &str,
+    threads: usize,
+) -> (Vec<u32>, f32) {
     let r = generer_n(t, c, mots, e, question, threads);
     (r.0, r.1)
 }
 
-fn generer_n(t: &Tissu, c: &Cortex, mots: &[String], e: &mut Etat, question: &str, threads: usize) -> (Vec<u32>, f32, usize) {
+fn generer_n(
+    t: &Tissu,
+    c: &Cortex,
+    mots: &[String],
+    e: &mut Etat,
+    question: &str,
+    threads: usize,
+) -> (Vec<u32>, f32, usize) {
     lire_question(t, e, question);
     let mut sortie: Vec<u32> = Vec::new();
     let mut confiance: f32 = 1.0;
@@ -137,7 +207,11 @@ fn generer_n(t: &Tissu, c: &Cortex, mots: &[String], e: &mut Etat, question: &st
         jetons += 1;
         t.caracteristiques(e, &mut x);
         let p = c.probabilites(&x, &[REP], threads);
-        let (m, pm) = p.iter().enumerate().fold((0usize, -1.0f32), |a, (k, &v)| if v > a.1 { (k, v) } else { a });
+        let (m, pm) =
+            p.iter().enumerate().fold(
+                (0usize, -1.0f32),
+                |a, (k, &v)| if v > a.1 { (k, v) } else { a },
+            );
         confiance = confiance.min(pm);
         if m as u32 == FIN {
             break;
@@ -180,6 +254,8 @@ struct Vue<'a> {
     soi: Option<&'a ModeleDeSoi>,
     fatigue: f32,
     reflexion: usize,
+    sem: Option<&'a MemoireSemantique>,
+    graphe: Option<&'a Graphe>,
 }
 
 /// Supposition par analogie (voir analogie.rs). Renvoie (texte, confiance, question modèle).
@@ -201,10 +277,17 @@ fn supposer(v: &Vue, e: &mut Etat, question: &str) -> Option<(String, f32, Strin
         }
         let ep = &v.h.episodes[k];
         let r_mem = texte_de(v.mots, &ep.reponse);
-        let Some(g) = analogie::construire(question, &ep.question, &r_mem, rare, |m| v.connus.contains(m)) else { continue };
+        let Some(g) = analogie::construire(question, &ep.question, &r_mem, rare, |m| {
+            v.connus.contains(m)
+        }) else {
+            continue;
+        };
         // Garde-fous : (1) un vrai mot nouveau ne se « reformule » pas ;
         // (2) on ne devine pas par analogie des faits sur soi ou la conversation.
-        let personnel = matches!(ep.categorie.as_str(), "conversation" | "identité" | "goûts" | "langues" | "piège");
+        let personnel = matches!(
+            ep.categorie.as_str(),
+            "conversation" | "identité" | "goûts" | "langues" | "piège"
+        );
         if (g.paraphrase && g.nouveaute) || (!g.paraphrase && personnel) {
             continue;
         }
@@ -216,7 +299,9 @@ fn supposer(v: &Vue, e: &mut Etat, question: &str) -> Option<(String, f32, Strin
             if f == k || sf < seuil * 0.5 || !analogie::meme_forme(&ep.question, &ef.question) {
                 continue;
             }
-            if let Some(c) = analogie::reponse_propre(&ef.question, &texte_de(v.mots, &ef.reponse), rare) {
+            if let Some(c) =
+                analogie::reponse_propre(&ef.question, &texte_de(v.mots, &ef.reponse), rare)
+            {
                 if Some(&c) != propre_modele.as_ref() && !candidats.contains(&c) {
                     candidats.push(c);
                 }
@@ -236,7 +321,10 @@ fn supposer(v: &Vue, e: &mut Etat, question: &str) -> Option<(String, f32, Strin
                 let p = v.c.probabilites(&x, &[REP, FIN], 1);
                 let score = |c: &Vec<String>| v.index.get(&c[0]).map_or(0.0, |&id| p[id as usize]);
                 let total: f32 = candidats.iter().map(score).sum::<f32>().max(1e-9);
-                let meilleur = candidats.iter().max_by(|a, b| score(a).partial_cmp(&score(b)).unwrap()).unwrap();
+                let meilleur = candidats
+                    .iter()
+                    .max_by(|a, b| score(a).partial_cmp(&score(b)).unwrap())
+                    .unwrap();
                 p_choix = score(meilleur) / total;
                 for m in meilleur {
                     v.t.presenter_mot(e, m);
@@ -253,7 +341,13 @@ fn supposer(v: &Vue, e: &mut Etat, question: &str) -> Option<(String, f32, Strin
         }
         let refs: Vec<&str> = sortie.iter().map(|s| s.as_str()).collect();
         // Une supposition reste toujours moins sûre qu'un souvenir.
-        return Some((recoller(&refs), 0.8 * sim * p_choix, ep.question.clone(), sim, g.paraphrase));
+        return Some((
+            recoller(&refs),
+            0.8 * sim * p_choix,
+            ep.question.clone(),
+            sim,
+            g.paraphrase,
+        ));
     }
     None
 }
@@ -266,7 +360,10 @@ fn repondre_pur(v: &Vue, e: &mut Etat, question: &str, threads: usize) -> (Repon
     let (t, c, mots, h, connus) = (v.t, v.c, v.mots, v.h, v.connus);
     let debut = std::time::Instant::now();
     let (p0, s0) = (e.nb_pointes, e.nb_pas);
-    let inconnus: Vec<String> = percevoir_phrase(question).into_iter().filter(|m| !connus.contains(m)).collect();
+    let inconnus: Vec<String> = percevoir_phrase(question)
+        .into_iter()
+        .filter(|m| !connus.contains(m))
+        .collect();
     let (ids, conf, jetons) = generer_n(t, c, mots, e, question, threads);
     let brut = h.rappeler(question);
     let plus_proche = brut.map(|(k, s)| (h.episodes[k].question.clone(), s));
@@ -275,14 +372,20 @@ fn repondre_pur(v: &Vue, e: &mut Etat, question: &str, threads: usize) -> (Repon
     // Nouveauté douce : un mot inconnu interdit la réponse « par cœur » du
     // cortex, mais l'hippocampe peut encore reconnaître la question (les mots
     // inconnus y pèsent comme des mots rares et font baisser la similarité).
-    let (texte, source, confiance, souvenir) = if conf >= SEUIL_CONFIANCE && !ids.is_empty() && inconnus.is_empty() {
-        (texte_de(mots, &ids), Source::Cortex, conf, None)
-    } else if let Some((k, s)) = rappel {
-        rappele = Some(k);
-        (texte_de(mots, &h.episodes[k].reponse), Source::Hippocampe, s, Some(h.episodes[k].question.clone()))
-    } else {
-        (texte_de(mots, &ids), Source::Incertain, conf, None)
-    };
+    let (texte, source, confiance, souvenir) =
+        if conf >= SEUIL_CONFIANCE && !ids.is_empty() && inconnus.is_empty() {
+            (texte_de(mots, &ids), Source::Cortex, conf, None)
+        } else if let Some((k, s)) = rappel {
+            rappele = Some(k);
+            (
+                texte_de(mots, &h.episodes[k].reponse),
+                Source::Hippocampe,
+                s,
+                Some(h.episodes[k].question.clone()),
+            )
+        } else {
+            (texte_de(mots, &ids), Source::Incertain, conf, None)
+        };
     let (mut texte, mut source, mut confiance, mut souvenir) = (texte, source, confiance, souvenir);
     let mut analogie = None;
     if source == Source::Incertain {
@@ -293,7 +396,9 @@ fn repondre_pur(v: &Vue, e: &mut Etat, question: &str, threads: usize) -> (Repon
         let lu = if forte || percevoir_phrase(question).len() < 3 {
             None
         } else {
-            v.lecture.chercher(question).filter(|&(_, sc)| sc >= SEUIL_LECTURE)
+            v.lecture
+                .chercher(question)
+                .filter(|&(_, sc)| sc >= SEUIL_LECTURE)
         };
         if let Some((k, sc)) = lu {
             let ps = &v.lecture.passages[k];
@@ -333,7 +438,6 @@ fn repondre_pur(v: &Vue, e: &mut Etat, question: &str, threads: usize) -> (Repon
     (rep, rappele)
 }
 
-
 // ---------- Conscience fonctionnelle (v4) ----------
 
 /// Réflexion : ne garder que les mots-clés (mots rares ou inconnus) de la question.
@@ -342,7 +446,11 @@ fn mots_cles(v: &Vue, question: &str) -> Option<String> {
     let seuil = (v.h.episodes.len() / 100).max(5) as u32;
     let garde: Vec<String> = decouper(question)
         .into_iter()
-        .filter(|m| percevoir_phrase(m).iter().any(|p| v.freq.get(p).copied().unwrap_or(0) <= seuil))
+        .filter(|m| {
+            percevoir_phrase(m)
+                .iter()
+                .any(|p| v.freq.get(p).copied().unwrap_or(0) <= seuil)
+        })
         .collect();
     let refs: Vec<&str> = garde.iter().map(|s| s.as_str()).collect();
     let t = recoller(&refs);
@@ -351,7 +459,9 @@ fn mots_cles(v: &Vue, question: &str) -> Option<String> {
 
 /// Candidats trouvés par les mots-clés seuls (rappel élargi de la réflexion).
 fn candidats_mots_cles(v: &Vue, question: &str, cycle: usize, k: usize) -> Vec<Candidat> {
-    let Some(mc) = mots_cles(v, question) else { return Vec::new() };
+    let Some(mc) = mots_cles(v, question) else {
+        return Vec::new();
+    };
     v.h.rappeler_k(&mc, k, false)
         .into_iter()
         .map(|(j, _)| {
@@ -380,7 +490,10 @@ fn substitution(v: &Vue, question: &str, souvenir: &str) -> f32 {
     let manquant = b.iter().any(|m| rare(m) && !a.contains(m));
     // « ma couleur préférée » ≠ « ta couleur préférée » : qui parle de qui ?
     let personne = |v: &[String], liste: &[&str]| v.iter().any(|m| liste.contains(&m.as_str()));
-    let (moi, toi) = (["je", "j", "me", "m", "moi", "mon", "ma", "mes"], ["tu", "t", "te", "toi", "ton", "ta", "tes"]);
+    let (moi, toi) = (
+        ["je", "j", "me", "m", "moi", "mon", "ma", "mes"],
+        ["tu", "t", "te", "toi", "ton", "ta", "tes"],
+    );
     if personne(&a, &moi) != personne(&b, &moi) && personne(&a, &toi) != personne(&b, &toi) {
         return 1.0;
     }
@@ -392,7 +505,13 @@ fn substitution(v: &Vue, question: &str, souvenir: &str) -> f32 {
 }
 
 /// Chaque module propose sa réponse (sans seuil : c'est la métacognition qui juge).
-fn candidats_modules(v: &Vue, e: &mut Etat, question: &str, cycle: usize, threads: usize) -> (Vec<Candidat>, usize) {
+fn candidats_modules(
+    v: &Vue,
+    e: &mut Etat,
+    question: &str,
+    cycle: usize,
+    threads: usize,
+) -> (Vec<Candidat>, usize) {
     let mut c = Vec::new();
     let (ids, conf, jetons) = generer_n(v.t, v.c, v.mots, e, question, threads);
     if !ids.is_empty() {
@@ -409,6 +528,42 @@ fn candidats_modules(v: &Vue, e: &mut Etat, question: &str, cycle: usize, thread
         x.categorie = ep.categorie.clone();
         x.substitution = substitution(v, question, &ep.question);
         c.push(x);
+    }
+    // Rappel par le SENS (v5) : souvenirs proches même sans mots en commun.
+    if let Some(sem) = v.sem {
+        let deja = c.iter().find(|x| x.module == 1).and_then(|x| x.episode);
+        for (k, s) in sem.rappeler(question, 2) {
+            if Some(k) == deja || s < 0.45 || k >= v.h.episodes.len() {
+                continue;
+            }
+            let ep = &v.h.episodes[k];
+            let mut x = Candidat::nouveau(1, texte_de(v.mots, &ep.reponse), s, question, cycle);
+            x.ids = Some(ep.reponse.clone());
+            x.souvenir = Some(ep.question.clone());
+            x.episode = Some(k);
+            x.categorie = ep.categorie.clone();
+            x.substitution = substitution(v, question, &ep.question);
+            x.semantique = true;
+            c.push(x);
+        }
+    }
+    // Raisonnement sur le graphe de faits (v5) : déduction en une ou plusieurs étapes.
+    if let Some(g) = v.graphe {
+        if let Some(r) = g.raisonner(question) {
+            let mut x = Candidat::nouveau(4, r.texte, 1.0, question, cycle);
+            x.souvenir = Some(
+                format!(
+                    "{} étape{}",
+                    r.etapes.len(),
+                    if r.etapes.len() > 1 { "s" } else { "" }
+                ) + &if r.verification {
+                    ", vérification".to_string()
+                } else {
+                    String::new()
+                },
+            );
+            c.push(x);
+        }
     }
     if percevoir_phrase(question).len() >= 3 {
         if let Some((k, sc)) = v.lecture.chercher(question) {
@@ -471,19 +626,32 @@ fn verifier(v: &Vue, e: &mut Etat, cand: &Candidat) -> f32 {
 
 fn contexte(v: &Vue, question: &str) -> (Contexte, Vec<String>, Option<(String, f32)>) {
     let mots = percevoir_phrase(question);
-    let inconnus: Vec<String> = mots.iter().filter(|m| !v.connus.contains(*m)).cloned().collect();
+    let inconnus: Vec<String> = mots
+        .iter()
+        .filter(|m| !v.connus.contains(*m))
+        .cloned()
+        .collect();
     let brut = v.h.rappeler(question);
     let ctx = Contexte {
         frac_inconnus: inconnus.len() as f32 / mots.len().max(1) as f32,
         sim_hippo: brut.map_or(0.0, |b| b.1),
         fatigue: v.fatigue,
     };
-    (ctx, inconnus, brut.map(|(k, s)| (v.h.episodes[k].question.clone(), s)))
+    (
+        ctx,
+        inconnus,
+        brut.map(|(k, s)| (v.h.episodes[k].question.clone(), s)),
+    )
 }
 
 /// Réponse « consciente » : compétition dans l'espace de travail global,
 /// réflexion si aucune réponse ne s'impose.
-fn repondre_conscient(v: &Vue, e: &mut Etat, question: &str, threads: usize) -> (Reponse, Option<usize>, Trace) {
+fn repondre_conscient(
+    v: &Vue,
+    e: &mut Etat,
+    question: &str,
+    threads: usize,
+) -> (Reponse, Option<usize>, Trace) {
     let soi = v.soi.expect("modèle de soi");
     let debut = std::time::Instant::now();
     let (p0, s0) = (e.nb_pointes, e.nb_pas);
@@ -508,7 +676,12 @@ fn repondre_conscient(v: &Vue, e: &mut Etat, question: &str, threads: usize) -> 
             }
         } else {
             // Rappel par mots-clés : je cherche ce que je sais sur le sujet.
-            cands.extend(candidats_mots_cles(v, reformulee.as_deref().unwrap_or(question), cycles, 3));
+            cands.extend(candidats_mots_cles(
+                v,
+                reformulee.as_deref().unwrap_or(question),
+                cycles,
+                3,
+            ));
         }
         // Vérification par le cortex des 4 pistes les plus prometteuses non encore vérifiées.
         conscience::evaluer(&mut cands, &ctx, &soi.meta, comp);
@@ -525,19 +698,60 @@ fn repondre_conscient(v: &Vue, e: &mut Etat, question: &str, threads: usize) -> 
     let (texte, source, confiance, souvenir, analogie) = match &meilleur {
         // Souvenir seulement « ressemblant » (ni presque identique, ni reformulation validée) :
         // il a gagné la compétition, mais il est proposé comme une hypothèse, pas affirmé.
-        Some(c) if d.ignition && c.module == 1 && c.brut < SEUIL_RAPPEL && !c.paraphrase => {
-            (c.texte.clone(), Source::Supposition, c.fiabilite, None, c.souvenir.clone())
+        // Rappel par le SENS : c'est de la familiarité (même sujet, autre question possible) ;
+        // il n'est affirmé que si un autre module dit la même chose.
+        Some(c)
+            if d.ignition
+                && c.module == 1
+                && ((c.brut < SEUIL_RAPPEL && !c.paraphrase)
+                    || (c.semantique && c.traits[5] == 0.0)) =>
+        {
+            (
+                c.texte.clone(),
+                Source::Supposition,
+                c.fiabilite,
+                None,
+                c.souvenir.clone(),
+            )
         }
         Some(c) if d.ignition => {
-            let source = [Source::Cortex, Source::Hippocampe, Source::Lecture, Source::Supposition][c.module];
+            let source = [
+                Source::Cortex,
+                Source::Hippocampe,
+                Source::Lecture,
+                Source::Supposition,
+                Source::Raisonnement,
+            ][c.module];
             if c.module == 1 {
                 rappele = c.episode;
             }
-            (c.texte.clone(), source, c.fiabilite, c.souvenir.clone(), c.analogie.clone())
+            (
+                c.texte.clone(),
+                source,
+                c.fiabilite,
+                c.souvenir.clone(),
+                c.analogie.clone(),
+            )
         }
         // Pas d'ignition : une supposition peut encore être proposée… comme supposition.
-        Some(c) if c.module == 3 && c.fiabilite >= 0.6 * theta => (c.texte.clone(), Source::Supposition, c.fiabilite, None, c.analogie.clone()),
-        Some(c) => (c.texte.clone(), Source::Incertain, c.fiabilite, if c.module == 1 { c.souvenir.clone() } else { None }, None),
+        Some(c) if c.module == 3 && c.fiabilite >= 0.6 * theta => (
+            c.texte.clone(),
+            Source::Supposition,
+            c.fiabilite,
+            None,
+            c.analogie.clone(),
+        ),
+        Some(c) => (
+            c.texte.clone(),
+            Source::Incertain,
+            c.fiabilite,
+            if c.module == 1 {
+                c.souvenir.clone()
+            } else {
+                None
+            },
+            None,
+        ),
         None => (String::new(), Source::Incertain, 0.0, None, None),
     };
     let rep = Reponse {
@@ -555,7 +769,15 @@ fn repondre_conscient(v: &Vue, e: &mut Etat, question: &str, threads: usize) -> 
         cycles,
         ignition: d.ignition,
     };
-    let trace = Trace { question: question.to_string(), reformulee, candidats: cands, gagnant: d.gagnant, ignition: d.ignition, cycles, poids: d.poids };
+    let trace = Trace {
+        question: question.to_string(),
+        reformulee,
+        candidats: cands,
+        gagnant: d.gagnant,
+        ignition: d.ignition,
+        cycles,
+        poids: d.poids,
+    };
     (rep, rappele, trace)
 }
 
@@ -576,18 +798,29 @@ fn duree(s: f32) -> String {
     } else if s < 3600.0 {
         format!("{:.0} min", s / 60.0)
     } else {
-        format!("{} h {:02}", (s / 3600.0) as u32, ((s % 3600.0) / 60.0) as u32)
+        format!(
+            "{} h {:02}",
+            (s / 3600.0) as u32,
+            ((s % 3600.0) / 60.0) as u32
+        )
     }
 }
 
-fn en_parallele<T: Sync, R: Send>(elements: &[T], threads: usize, f: impl Fn(&[T]) -> R + Sync) -> Vec<R> {
+fn en_parallele<T: Sync, R: Send>(
+    elements: &[T],
+    threads: usize,
+    f: impl Fn(&[T]) -> R + Sync,
+) -> Vec<R> {
     if elements.is_empty() {
         return Vec::new();
     }
     let par = elements.len().div_ceil(threads.max(1));
     let f = &f;
     thread::scope(|s| {
-        let h: Vec<_> = elements.chunks(par).map(|ch| s.spawn(move || f(ch))).collect();
+        let h: Vec<_> = elements
+            .chunks(par)
+            .map(|ch| s.spawn(move || f(ch)))
+            .collect();
         h.into_iter().map(|h| h.join().unwrap()).collect()
     })
 }
@@ -614,7 +847,11 @@ impl Cerveau {
             recents: Vec::new(),
             soi: ModeleDeSoi::default(),
             discours: Discours::default(),
+            memsem: MemoireSemantique::default(),
+            graphe: Graphe::default(),
+            syn_sens: HashMap::new(),
             courbe: Vec::new(),
+            pertes: Vec::new(),
         };
         c.id("<rep>");
         c.id("<fin>");
@@ -662,7 +899,9 @@ impl Cerveau {
         }
         let (n, threads) = (self.p.n, self.p.threads);
         for tour in 0..tours {
-            let ech: Vec<&String> = (0..threads * 4).map(|_| &phrases[self.rng.entier(phrases.len())]).collect();
+            let ech: Vec<&String> = (0..threads * 4)
+                .map(|_| &phrases[self.rng.entier(phrases.len())])
+                .collect();
             let tissu = &self.tissu;
             let res = en_parallele(&ech, threads, |paquet| {
                 let mut e = Etat::nouveau(n);
@@ -687,7 +926,13 @@ impl Cerveau {
             }
             self.activite = moyenne / n as f32;
             if verbeux && (tour % 10 == 0 || tour + 1 == tours) {
-                println!("   🌱 maturation {}/{} : activité {:.1} % (cible {:.1} %)", tour + 1, tours, self.activite * 100.0, self.p.activite * 100.0);
+                println!(
+                    "   🌱 maturation {}/{} : activité {:.1} % (cible {:.1} %)",
+                    tour + 1,
+                    tours,
+                    self.activite * 100.0,
+                    self.p.activite * 100.0
+                );
             }
         }
     }
@@ -709,20 +954,34 @@ impl Cerveau {
         if n == 0 {
             return None;
         }
-        let q = self.hippocampe.episodes[self.rng.entier(n)].question.clone();
+        let q = self.hippocampe.episodes[self.rng.entier(n)]
+            .question
+            .clone();
         if self.rng.entier(2) == 0 {
             return Some((q, false));
         }
         let rares = |c: &Cerveau, t: &str| -> Vec<String> {
-            decouper(t).into_iter().filter(|m| percevoir_phrase(m).first().is_some_and(|p| c.freq.get(p).copied().unwrap_or(0) <= 3 && p.len() > 3)).collect()
+            decouper(t)
+                .into_iter()
+                .filter(|m| {
+                    percevoir_phrase(m)
+                        .first()
+                        .is_some_and(|p| c.freq.get(p).copied().unwrap_or(0) <= 3 && p.len() > 3)
+                })
+                .collect()
         };
         let cibles = rares(self, &q);
-        let autre = self.hippocampe.episodes[self.rng.entier(n)].question.clone();
+        let autre = self.hippocampe.episodes[self.rng.entier(n)]
+            .question
+            .clone();
         let sources = rares(self, &autre);
         if cibles.is_empty() || sources.is_empty() {
             return Some((q, false));
         }
-        let (a, b) = (&cibles[self.rng.entier(cibles.len())], &sources[self.rng.entier(sources.len())]);
+        let (a, b) = (
+            &cibles[self.rng.entier(cibles.len())],
+            &sources[self.rng.entier(sources.len())],
+        );
         Some((q.replacen(a.as_str(), b, 1), a != b))
     }
 
@@ -759,9 +1018,22 @@ impl Cerveau {
 
     /// Retrouve la catégorie des souvenirs d'un ancien cerveau à partir des fiches.
     pub fn restaurer_categories(&mut self, fiches: &[crate::donnees::Fiche]) -> usize {
-        let cats: HashMap<String, &str> = fiches.iter().map(|f| (percevoir_phrase(&f.question).join(" "), f.categorie.as_str())).collect();
+        let cats: HashMap<String, &str> = fiches
+            .iter()
+            .map(|f| {
+                (
+                    percevoir_phrase(&f.question).join(" "),
+                    f.categorie.as_str(),
+                )
+            })
+            .collect();
         let mut n = 0;
-        for e in self.hippocampe.episodes.iter_mut().filter(|e| e.categorie == "appris") {
+        for e in self
+            .hippocampe
+            .episodes
+            .iter_mut()
+            .filter(|e| e.categorie == "appris")
+        {
             if let Some(c) = cats.get(&percevoir_phrase(&e.question).join(" ")) {
                 e.categorie = c.to_string();
                 n += 1;
@@ -771,7 +1043,12 @@ impl Cerveau {
     }
 
     /// Enregistre avec sa catégorie.
-    pub fn memoriser_cat(&mut self, question: &str, reponse: &str, categorie: &str) -> (usize, bool) {
+    pub fn memoriser_cat(
+        &mut self,
+        question: &str,
+        reponse: &str,
+        categorie: &str,
+    ) -> (usize, bool) {
         let r = self.memoriser(question, reponse);
         self.hippocampe.episodes[r.0].categorie = categorie.to_string();
         r
@@ -780,7 +1057,10 @@ impl Cerveau {
     /// Enregistre dans l'hippocampe (un seul essai).
     pub fn memoriser(&mut self, question: &str, reponse: &str) -> (usize, bool) {
         let ids = self.ids(reponse);
-        for m in percevoir_phrase(question).into_iter().chain(percevoir_phrase(reponse)) {
+        for m in percevoir_phrase(question)
+            .into_iter()
+            .chain(percevoir_phrase(reponse))
+        {
             self.connus.insert(m);
         }
         let (k, nouveau, change) = self.hippocampe.memoriser(question, ids);
@@ -792,7 +1072,8 @@ impl Cerveau {
                 *self.freq.entry(m).or_default() += 1;
             }
         }
-        self.caches.resize_with(self.hippocampe.episodes.len(), || None);
+        self.caches
+            .resize_with(self.hippocampe.episodes.len(), || None);
         if change {
             self.caches[k] = None;
         }
@@ -801,8 +1082,11 @@ impl Cerveau {
 
     /// Calcule en parallèle les états manquants du cache.
     fn assurer_caches(&mut self) {
-        self.caches.resize_with(self.hippocampe.episodes.len(), || None);
-        let manquants: Vec<usize> = (0..self.caches.len()).filter(|&k| self.caches[k].is_none()).collect();
+        self.caches
+            .resize_with(self.hippocampe.episodes.len(), || None);
+        let manquants: Vec<usize> = (0..self.caches.len())
+            .filter(|&k| self.caches[k].is_none())
+            .collect();
         if manquants.is_empty() {
             return;
         }
@@ -850,14 +1134,15 @@ impl Cerveau {
     fn entrainer_jetons(&mut self, jetons: &[(usize, usize)], taux: f32) -> f32 {
         let (caches, eps) = (&self.caches, &self.hippocampe.episodes);
         let mut perte = 0.0;
+        let mut tampons: Vec<Code> = vec![Vec::new(); TAILLE_LOT];
         for lot in jetons.chunks(TAILLE_LOT) {
+            for (t, &(k, pos)) in tampons.iter_mut().zip(lot) {
+                caches[k].as_ref().expect("cache").code(pos, t);
+            }
             let l: Vec<(&[(u32, f32)], u32)> = lot
                 .iter()
-                .map(|&(k, pos)| {
-                    let x = &caches[k].as_ref().expect("cache")[pos][..];
-                    let cible = eps[k].reponse.get(pos).copied().unwrap_or(FIN);
-                    (x, cible)
-                })
+                .zip(&tampons)
+                .map(|(&(k, pos), x)| (&x[..], eps[k].reponse.get(pos).copied().unwrap_or(FIN)))
                 .collect();
             perte += self.cortex.entrainer_lot(&l, taux, self.p.threads) * lot.len() as f32;
         }
@@ -872,8 +1157,12 @@ impl Cerveau {
     /// entrelacée avec d'anciens souvenirs pour ne rien écraser.
     pub fn apprendre(&mut self, question: &str, reponse: &str) -> bool {
         let mots_q = percevoir_phrase(question);
-        let nouveaute = mots_q.iter().filter(|m| !self.connus.contains(*m)).count() as f32 / mots_q.len().max(1) as f32;
+        let nouveaute = mots_q.iter().filter(|m| !self.connus.contains(*m)).count() as f32
+            / mots_q.len().max(1) as f32;
         let (k, nouveau) = self.memoriser(question, reponse);
+        if nouveau && self.memsem.n + 1 == self.hippocampe.episodes.len() {
+            self.memsem.ajouter(question);
+        }
         self.assurer_caches();
         let n = self.hippocampe.episodes.len();
         // Attention : plus c'est nouveau et surprenant, plus la trace corticale est forte.
@@ -936,16 +1225,35 @@ impl Cerveau {
         let t0 = std::time::Instant::now();
         self.assurer_caches();
         if verbeux {
-            println!("   🧩 états du tissu calculés ({:.1} s)", t0.elapsed().as_secs_f32());
+            println!(
+                "   🧩 états du tissu calculés ({:.1} s)",
+                t0.elapsed().as_secs_f32()
+            );
         }
         let n = self.hippocampe.episodes.len();
         let mut resultat = (0, n);
         let mut precedent = 0;
         self.courbe.clear();
+        self.pertes.clear();
         let mut cumul: u64 = 0;
         for cycle in 0..cycles {
             // Nombre de rejeux par souvenir. v3 : 3 si non consolidé, 1 sinon.
-            let mut reps: Vec<usize> = (0..n).map(|k| if cycle == 0 || self.hippocampe.episodes[k].consolide { 1 } else { 3 }).collect();
+            // v5 : après le 1er cycle, un souvenir DÉJÀ consolidé n'est rejoué qu'avec une
+            // probabilité de 35 % (répétition entrelacée, contre l'oubli) au lieu de 100 % :
+            // le sommeil se concentre sur ce qui reste à apprendre.
+            let mut reps: Vec<usize> = Vec::with_capacity(n);
+            for k in 0..n {
+                let consolide = self.hippocampe.episodes[k].consolide;
+                reps.push(if cycle == 0 {
+                    1
+                } else if !consolide {
+                    3
+                } else if self.rng.uniforme() < REJEU_CONSOLIDES {
+                    1
+                } else {
+                    0
+                });
+            }
             if self.p.conscience && cycle > 0 {
                 // v4 : MÊME budget total, réparti selon la saillance (surprise du
                 // cortex) : l'attention se porte sur ce qui n'est pas encore su.
@@ -982,7 +1290,8 @@ impl Cerveau {
                     vus += morceau.len();
                     if verbeux && dernier.elapsed().as_secs_f32() >= 3.0 {
                         dernier = std::time::Instant::now();
-                        let fait = e * jetons.len() + (i * tranche + morceau.len()).min(jetons.len());
+                        let fait =
+                            e * jetons.len() + (i * tranche + morceau.len()).min(jetons.len());
                         let ecoule = t1.elapsed().as_secs_f32();
                         print!(
                             "\r   💤 cycle {} · époque {}/{} · {:.0} % de l'époque · cycle {:.0} % · reste ≈ {}   ",
@@ -996,7 +1305,16 @@ impl Cerveau {
                         let _ = std::io::Write::flush(&mut std::io::stdout());
                     }
                 }
+                let precedente = perte;
                 perte = somme / vus.max(1) as f32;
+                self.pertes.push((cycle + 1, e + 1, perte));
+                // v5 : arrêt anticipé quand la surprise ne baisse presque plus (< 3 % d'une époque à l'autre)
+                if e >= 2 && precedente > 0.0 && (precedente - perte) < ARRET_EPOQUES * precedente {
+                    if verbeux {
+                        print!("\r   💤 cycle {} : la surprise ne baisse plus ({:.3} → {:.3}), arrêt après {}/{} époques{}", cycle + 1, precedente, perte, e + 1, epoques, " ".repeat(20));
+                    }
+                    break;
+                }
             }
             if verbeux && t1.elapsed().as_secs_f32() >= 3.0 {
                 println!();
@@ -1047,11 +1365,20 @@ impl Cerveau {
 
     /// Le cortex restitue-t-il ce souvenir à l'identique ? (via le cache, sans simuler le tissu)
     fn restitue(&self, k: usize) -> bool {
-        let (Some(Some(seq)), Some(ep)) = (self.caches.get(k), self.hippocampe.episodes.get(k)) else { return false };
-        for (pos, x) in seq.iter().enumerate() {
+        let (Some(Some(seq)), Some(ep)) = (self.caches.get(k), self.hippocampe.episodes.get(k))
+        else {
+            return false;
+        };
+        let mut x = Vec::new();
+        for pos in 0..seq.len() {
+            seq.code(pos, &mut x);
             let cible = ep.reponse.get(pos).copied().unwrap_or(FIN) as usize;
-            let p = self.cortex.probabilites(x, &[REP], 1);
-            let (m, pm) = p.iter().enumerate().fold((0usize, -1.0f32), |a, (i, &v)| if v > a.1 { (i, v) } else { a });
+            let p = self.cortex.probabilites(&x, &[REP], 1);
+            let (m, pm) =
+                p.iter().enumerate().fold(
+                    (0usize, -1.0f32),
+                    |a, (i, &v)| if v > a.1 { (i, v) } else { a },
+                );
             if m != cible || pm < SEUIL_CONFIANCE {
                 return false;
             }
@@ -1103,11 +1430,16 @@ impl Cerveau {
     /// Saillance d'un souvenir : 1 − probabilité minimale que le cortex donne
     /// au bon mot (0 = parfaitement su, 1 = totalement surprenant).
     pub fn saillance(&self, k: usize) -> f32 {
-        let (Some(Some(seq)), Some(ep)) = (self.caches.get(k), self.hippocampe.episodes.get(k)) else { return 1.0 };
+        let (Some(Some(seq)), Some(ep)) = (self.caches.get(k), self.hippocampe.episodes.get(k))
+        else {
+            return 1.0;
+        };
         let mut pmin: f32 = 1.0;
-        for (pos, x) in seq.iter().enumerate() {
+        let mut x = Vec::new();
+        for pos in 0..seq.len() {
+            seq.code(pos, &mut x);
             let cible = ep.reponse.get(pos).copied().unwrap_or(FIN);
-            let p = self.cortex.probabilites(x, &[REP], 1);
+            let p = self.cortex.probabilites(&x, &[REP], 1);
             pmin = pmin.min(p[cible as usize]);
         }
         1.0 - pmin
@@ -1116,7 +1448,15 @@ impl Cerveau {
     /// Saillance de tous les souvenirs (en parallèle).
     pub fn saillances(&self) -> Vec<f32> {
         let idx: Vec<usize> = (0..self.hippocampe.episodes.len()).collect();
-        en_parallele(&idx, self.p.threads, |paquet| paquet.iter().map(|&k| self.saillance(k)).collect::<Vec<_>>()).into_iter().flatten().collect()
+        en_parallele(&idx, self.p.threads, |paquet| {
+            paquet
+                .iter()
+                .map(|&k| self.saillance(k))
+                .collect::<Vec<_>>()
+        })
+        .into_iter()
+        .flatten()
+        .collect()
     }
 
     /// Auto-évaluation pendant le sommeil : Leffy se pose des questions sur
@@ -1134,34 +1474,98 @@ impl Cerveau {
         for _ in 0..n_max.min(n) {
             let k = self.rng.entier(n);
             let q = self.hippocampe.episodes[k].question.clone();
-            sondes.push(Sonde { question: q.clone(), episode: k, vraie: true });
+            sondes.push(Sonde {
+                question: q.clone(),
+                episode: k,
+                vraie: true,
+            });
             let jetons = decouper(&q);
-            let utiles: Vec<usize> = (0..jetons.len()).filter(|&i| !percevoir_phrase(&jetons[i]).is_empty()).collect();
-            if utiles.len() >= 4 {
+            let utiles: Vec<usize> = (0..jetons.len())
+                .filter(|&i| !percevoir_phrase(&jetons[i]).is_empty())
+                .collect();
+            // Une seule variante par souvenir (tirée au hasard) : abîmée, orale ou synonyme.
+            let variante = self.rng.entier(3);
+            if variante == 0 && utiles.len() >= 4 {
                 // Question abîmée : un mot fréquent en moins.
-                let i = *utiles.iter().max_by_key(|&&i| percevoir_phrase(&jetons[i]).first().map_or(0, |m| rare(self, m))).unwrap();
-                let abimee: Vec<&str> = jetons.iter().enumerate().filter(|&(j, _)| j != i).map(|(_, m)| m.as_str()).collect();
-                sondes.push(Sonde { question: recoller(&abimee), episode: k, vraie: true });
+                let i = *utiles
+                    .iter()
+                    .max_by_key(|&&i| {
+                        percevoir_phrase(&jetons[i])
+                            .first()
+                            .map_or(0, |m| rare(self, m))
+                    })
+                    .unwrap();
+                let abimee: Vec<&str> = jetons
+                    .iter()
+                    .enumerate()
+                    .filter(|&(j, _)| j != i)
+                    .map(|(_, m)| m.as_str())
+                    .collect();
+                sondes.push(Sonde {
+                    question: recoller(&abimee),
+                    episode: k,
+                    vraie: true,
+                });
             }
             // Question reformulée « à l'oral » (politesse + un mot fréquent en moins).
-            if utiles.len() >= 3 {
+            if variante == 1 && utiles.len() >= 3 {
                 let prefixes = ["dis-moi,", "au fait,", "tu sais", "question :", "Leffy,"];
                 let pre = prefixes[self.rng.entier(prefixes.len())];
-                sondes.push(Sonde { question: format!("{pre} {}", q.trim()), episode: k, vraie: true });
+                sondes.push(Sonde {
+                    question: format!("{pre} {}", q.trim()),
+                    episode: k,
+                    vraie: true,
+                });
+            }
+            // Question dite avec un synonyme (« produit » pour « fabrique ») : la réponse ne change pas.
+            if variante == 2 {
+                if let Some(i) = utiles.iter().copied().find(|&i| {
+                    percevoir_phrase(&jetons[i])
+                        .first()
+                        .is_some_and(|m| self.syn_sens.contains_key(m))
+                }) {
+                    let m = percevoir_phrase(&jetons[i])[0].clone();
+                    let mut f: Vec<String> = jetons.clone();
+                    f[i] = self.syn_sens[&m].clone();
+                    let refs: Vec<&str> = f.iter().map(|s| s.as_str()).collect();
+                    sondes.push(Sonde {
+                        question: recoller(&refs),
+                        episode: k,
+                        vraie: true,
+                    });
+                }
             }
             // Faux voisin (une fois sur deux) : le mot le plus rare remplacé par le mot rare d'un autre souvenir.
             if self.rng.uniforme() >= 0.5 {
                 continue;
             }
-            if let Some(&i) = utiles.iter().min_by_key(|&&i| percevoir_phrase(&jetons[i]).first().map_or(u32::MAX, |m| rare(self, m))) {
+            if let Some(&i) = utiles.iter().min_by_key(|&&i| {
+                percevoir_phrase(&jetons[i])
+                    .first()
+                    .map_or(u32::MAX, |m| rare(self, m))
+            }) {
                 let j = self.rng.entier(n);
                 let qj = decouper(&self.hippocampe.episodes[j].question);
-                let rj = qj.iter().filter(|m| !percevoir_phrase(m).is_empty()).min_by_key(|m| percevoir_phrase(m).first().map_or(u32::MAX, |x| rare(self, x)));
+                let rj = qj
+                    .iter()
+                    .filter(|m| !percevoir_phrase(m).is_empty())
+                    .min_by_key(|m| {
+                        percevoir_phrase(m)
+                            .first()
+                            .map_or(u32::MAX, |x| rare(self, x))
+                    });
                 if let Some(rj) = rj {
-                    if percevoir_phrase(rj) != percevoir_phrase(&jetons[i]) && self.hippocampe.episodes[j].reponse != self.hippocampe.episodes[k].reponse {
+                    if percevoir_phrase(rj) != percevoir_phrase(&jetons[i])
+                        && self.hippocampe.episodes[j].reponse
+                            != self.hippocampe.episodes[k].reponse
+                    {
                         let mut f: Vec<&str> = jetons.iter().map(|m| m.as_str()).collect();
                         f[i] = rj.as_str();
-                        sondes.push(Sonde { question: recoller(&f), episode: k, vraie: false });
+                        sondes.push(Sonde {
+                            question: recoller(&f),
+                            episode: k,
+                            vraie: false,
+                        });
                     }
                 }
             }
@@ -1180,6 +1584,9 @@ impl Cerveau {
             soi: Some(&self.soi),
             fatigue: 0.0,
             reflexion: 1,
+            sem: (self.p.semantique && self.memsem.n == self.hippocampe.episodes.len())
+                .then_some(&self.memsem),
+            graphe: self.p.semantique.then_some(&self.graphe),
         };
         let (vr, nn, soi) = (&v, self.p.n, &self.soi);
         let obs = en_parallele(&sondes, self.p.threads, |paquet| {
@@ -1194,7 +1601,7 @@ impl Cerveau {
                 conscience::evaluer(&mut cands, &ctx, &soi.meta, |c| soi.competence(c));
                 let premier: Vec<Candidat> = cands.clone();
                 cands.sort_by(|a, b| b.fiabilite.partial_cmp(&a.fiabilite).unwrap());
-                cands.truncate(4);
+                cands.truncate(3);
                 for c in cands.iter_mut() {
                     c.verif = Some(verifier(vr, &mut e, c));
                 }
@@ -1208,11 +1615,16 @@ impl Cerveau {
                     } else if c.module != 3 {
                         // Faux voisin : cette question n'existe pas dans ma mémoire, donc toute
                         // réponse affirmée est fausse — sauf si je connais EXACTEMENT cette question.
-                        let connue = c.souvenir.as_deref().is_some_and(|q| conscience::cle(q) == cle_sonde);
+                        let connue = c
+                            .souvenir
+                            .as_deref()
+                            .is_some_and(|q| conscience::cle(q) == cle_sonde);
                         ex.push((c.module, c.traits, connue as u8 as f32));
                     }
                 }
-                let gagnant = cands.iter().max_by(|a, b| a.fiabilite.partial_cmp(&b.fiabilite).unwrap());
+                let gagnant = cands
+                    .iter()
+                    .max_by(|a, b| a.fiabilite.partial_cmp(&b.fiabilite).unwrap());
                 let ok = gagnant.is_some_and(|g| conscience::cle(&g.texte) == bonne);
                 sortie.push((sd.vraie, sd.episode, ok, ex));
             }
@@ -1222,7 +1634,8 @@ impl Cerveau {
         .flatten()
         .collect::<Vec<_>>();
         // Apprentissage de la métacognition.
-        let mut exemples: Vec<(usize, conscience::Traits, f32)> = obs.iter().flat_map(|o| o.3.iter().cloned()).collect();
+        let mut exemples: Vec<(usize, conscience::Traits, f32)> =
+            obs.iter().flat_map(|o| o.3.iter().cloned()).collect();
         let mut surprise = 0.0;
         for passe in 0..4 {
             self.rng.melanger(&mut exemples);
@@ -1253,8 +1666,17 @@ impl Cerveau {
             let ek = &self.hippocampe.episodes[k];
             for (j, sim) in self.hippocampe.rappeler_k(&ek.question, 3, false) {
                 let ej = &self.hippocampe.episodes[j];
-                if j != k && sim >= 0.97 && ej.reponse != ek.reponse && conscience::cle(&self.texte(&ej.reponse)) != conscience::cle(&self.texte(&ek.reponse)) {
-                    contra.push((ek.question.clone(), self.texte(&ek.reponse), self.texte(&ej.reponse)));
+                if j != k
+                    && sim >= 0.97
+                    && ej.reponse != ek.reponse
+                    && conscience::cle(&self.texte(&ej.reponse))
+                        != conscience::cle(&self.texte(&ek.reponse))
+                {
+                    contra.push((
+                        ek.question.clone(),
+                        self.texte(&ek.reponse),
+                        self.texte(&ej.reponse),
+                    ));
                 }
             }
         }
@@ -1267,7 +1689,12 @@ impl Cerveau {
     /// Le cerveau se teste lui-même sur tous ses souvenirs (en parallèle).
     /// Souvenirs que le cortex ne restitue pas encore.
     pub fn non_consolides(&self) -> Vec<String> {
-        self.hippocampe.episodes.iter().filter(|e| !e.consolide).map(|e| format!("{} = {}", e.question, self.texte(&e.reponse))).collect()
+        self.hippocampe
+            .episodes
+            .iter()
+            .filter(|e| !e.consolide)
+            .map(|e| format!("{} = {}", e.question, self.texte(&e.reponse)))
+            .collect()
     }
 
     pub fn evaluer(&mut self) -> (usize, usize) {
@@ -1285,7 +1712,13 @@ impl Cerveau {
         indices.sort();
         indices.dedup();
         let n = indices.len();
-        let (tissu, cortex, mots, eps, nn) = (&self.tissu, &self.cortex, &self.mots, &self.hippocampe.episodes, self.p.n);
+        let (tissu, cortex, mots, eps, nn) = (
+            &self.tissu,
+            &self.cortex,
+            &self.mots,
+            &self.hippocampe.episodes,
+            self.p.n,
+        );
         let faits = std::sync::atomic::AtomicUsize::new(0);
         let t0 = std::time::Instant::now();
         let dernier = std::sync::Mutex::new(t0);
@@ -1341,7 +1774,13 @@ impl Cerveau {
         }
         crate::tokeniseur::decouper(question)
             .iter()
-            .map(|m| percevoir_phrase(m).first().and_then(|p| self.synonymes.get(p)).cloned().unwrap_or_else(|| m.clone()))
+            .map(|m| {
+                percevoir_phrase(m)
+                    .first()
+                    .and_then(|p| self.synonymes.get(p))
+                    .cloned()
+                    .unwrap_or_else(|| m.clone())
+            })
             .collect::<Vec<_>>()
             .join(" ")
     }
@@ -1352,9 +1791,15 @@ impl Cerveau {
         if m.len() != 1 {
             return Err("un seul mot à gauche du =".into());
         }
-        let inconnus: Vec<String> = percevoir_phrase(sens).into_iter().filter(|x| !self.connus.contains(x)).collect();
+        let inconnus: Vec<String> = percevoir_phrase(sens)
+            .into_iter()
+            .filter(|x| !self.connus.contains(x))
+            .collect();
         if !inconnus.is_empty() {
-            return Err(format!("je ne connais pas non plus « {} »", inconnus.join(", ")));
+            return Err(format!(
+                "je ne connais pas non plus « {} »",
+                inconnus.join(", ")
+            ));
         }
         self.synonymes.insert(m[0].clone(), sens.trim().to_string());
         self.connus.insert(m[0].clone());
@@ -1373,9 +1818,16 @@ impl Cerveau {
             freq: &self.freq,
             lecture: &self.lecture,
             prudence: self.p.prudence,
-            soi: if self.p.conscience { Some(&self.soi) } else { None },
+            soi: if self.p.conscience {
+                Some(&self.soi)
+            } else {
+                None
+            },
             fatigue: (self.nouveaux as f32 / SOMMEIL_AUTO as f32).min(1.0),
             reflexion: self.p.reflexion.max(1),
+            sem: (self.p.semantique && self.memsem.n == self.hippocampe.episodes.len())
+                .then_some(&self.memsem),
+            graphe: self.p.semantique.then_some(&self.graphe),
         };
         let (rep, rappele, trace) = if v.soi.is_some() {
             let (r, k, t) = repondre_conscient(&v, &mut self.etat, question, self.p.threads);
@@ -1394,6 +1846,47 @@ impl Cerveau {
             self.soi.derniere = Some(t);
         }
         rep
+    }
+
+    /// Construit la sémantique (v5) : vecteurs de sens sur les souvenirs et les textes lus,
+    /// index sémantique des questions, graphe de faits. Quelques secondes, à chaque démarrage.
+    pub fn preparer_semantique(&mut self, dossier: &str) {
+        if self.memsem.n > 0
+            && self.memsem.n == self.hippocampe.episodes.len()
+            && self.graphe.taille() > 0
+        {
+            return; // déjà prête (naissance dans la même session)
+        }
+        let t = std::time::Instant::now();
+        let mut phrases: Vec<Vec<String>> = Vec::new();
+        for e in &self.hippocampe.episodes {
+            phrases.push(percevoir_phrase(&e.question));
+            phrases.push(percevoir_phrase(&self.texte(&e.reponse)));
+        }
+        for p in &self.lecture.passages {
+            phrases.push(percevoir_phrase(&p.texte));
+        }
+        let syn = crate::semantique::charger_synonymes(&format!("{dossier}/synonymes.tsv"));
+        self.syn_sens = syn
+            .iter()
+            .flat_map(|(a, b)| [(a.clone(), b.clone()), (b.clone(), a.clone())])
+            .collect();
+        self.memsem.sens = crate::semantique::Sens::construire(&phrases, &syn);
+        let qs: Vec<String> = self
+            .hippocampe
+            .episodes
+            .iter()
+            .map(|e| e.question.clone())
+            .collect();
+        self.memsem.indexer(&qs);
+        self.graphe = Graphe::charger(&format!("{dossier}/graphe.tsv"));
+        println!(
+            "   🧭 sémantique : {} mots avec un vecteur de sens, {} faits dans le graphe, {:.0} Mo ({:.1} s)",
+            self.memsem.sens.taille(),
+            self.graphe.taille(),
+            self.memsem.octets() as f32 / 1e6,
+            t.elapsed().as_secs_f32()
+        );
     }
 
     /// Retour de l'utilisateur sur la dernière réponse : la métacognition apprend.
@@ -1415,16 +1908,29 @@ impl Cerveau {
             freq: &self.freq,
             lecture: &self.lecture,
             prudence: self.p.prudence,
-            soi: if self.p.conscience { Some(&self.soi) } else { None },
+            soi: if self.p.conscience {
+                Some(&self.soi)
+            } else {
+                None
+            },
             fatigue: (self.nouveaux as f32 / SOMMEIL_AUTO as f32).min(1.0),
             reflexion: self.p.reflexion.max(1),
+            sem: (self.p.semantique && self.memsem.n == self.hippocampe.episodes.len())
+                .then_some(&self.memsem),
+            graphe: self.p.semantique.then_some(&self.graphe),
         };
         let (v, n) = (&v, self.p.n);
         en_parallele(questions, self.p.threads, |paquet| {
             let mut e = Etat::nouveau(n);
             paquet
                 .iter()
-                .map(|q| if v.soi.is_some() { repondre_conscient(v, &mut e, q, 1).0 } else { repondre_pur(v, &mut e, q, 1).0 })
+                .map(|q| {
+                    if v.soi.is_some() {
+                        repondre_conscient(v, &mut e, q, 1).0
+                    } else {
+                        repondre_pur(v, &mut e, q, 1).0
+                    }
+                })
                 .collect::<Vec<_>>()
         })
         .into_iter()
@@ -1434,7 +1940,11 @@ impl Cerveau {
 
     /// Mémoire estimée (octets) : tissu + cortex + cache + divers.
     pub fn octets_estimes(&self) -> usize {
-        self.p.octets_tissu() + self.cortex.octets() + self.octets_caches() + self.p.n * 40 + self.hippocampe.episodes.len() * 256
+        self.p.octets_tissu()
+            + self.cortex.octets()
+            + self.octets_caches()
+            + self.p.n * 40
+            + self.hippocampe.episodes.len() * 256
     }
 
     /// Nombre de mots qu'on peut encore ajouter avant le budget RAM.
@@ -1445,7 +1955,7 @@ impl Cerveau {
     }
 
     pub fn octets_caches(&self) -> usize {
-        self.caches.iter().flatten().flat_map(|s| s.iter()).map(|x| x.len() * 8).sum()
+        self.caches.iter().flatten().map(|s| s.octets()).sum()
     }
 
     // ---------- Sauvegarde (poids du cortex en bfloat16, lignes non nulles) ----------
@@ -1514,8 +2024,8 @@ impl Cerveau {
                 w.texte(&e.categorie)?;
             }
             // v4 : modèle de soi
-            w.u32(0xC0C0_0004)?;
-            for m in 0..4 {
+            w.u32(0xC0C0_0005)?;
+            for m in 0..conscience::NM {
                 w.f32s(&self.soi.meta.w[m])?;
             }
             w.u32(self.soi.competence.len() as u32)?;
@@ -1543,7 +2053,10 @@ impl Cerveau {
     pub fn charger(chemin: &str, threads: usize, ram_max_go: f32) -> io::Result<Self> {
         let mut r = Lecteur(BufReader::with_capacity(1 << 22, File::open(chemin)?));
         if r.u32()? != MAGIQUE {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "fichier non reconnu (ancienne version ?)"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "fichier non reconnu (ancienne version ?)",
+            ));
         }
         let p = Params {
             n: r.u64()? as usize,
@@ -1558,6 +2071,7 @@ impl Cerveau {
             conscience: true,
             reflexion: 3,
             auto_eval: 300,
+            semantique: true,
         };
         let mut c = Cerveau::nouveau(p);
         c.tissu.seuil_base = r.f32s()?;
@@ -1598,7 +2112,8 @@ impl Cerveau {
             for m in vus {
                 *c.freq.entry(m).or_default() += 1;
             }
-            c.hippocampe.ajouter_charge(question, reponse, force, consolide);
+            c.hippocampe
+                .ajouter_charge(question, reponse, force, consolide);
         }
         c.caches.resize_with(c.hippocampe.episodes.len(), || None);
         if let Ok(ns) = r.u32() {
@@ -1631,8 +2146,14 @@ impl Cerveau {
                 }
             }
         }
-        if r.u32().ok() == Some(0xC0C0_0004) {
-            for m in 0..4 {
+        let tag = r.u32().ok();
+        if tag == Some(0xC0C0_0004) || tag == Some(0xC0C0_0005) {
+            let lignes = if tag == Some(0xC0C0_0005) {
+                conscience::NM
+            } else {
+                4
+            };
+            for m in 0..lignes {
                 let w = r.f32s()?;
                 if w.len() == conscience::NT {
                     c.soi.meta.w[m].copy_from_slice(&w);

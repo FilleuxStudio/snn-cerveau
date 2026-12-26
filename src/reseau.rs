@@ -81,7 +81,14 @@ impl Etat {
     }
 
     pub fn reinitialiser(&mut self) {
-        for x in [&mut self.v, &mut self.seuil_adapt, &mut self.entree, &mut self.rapide, &mut self.lente, &mut self.compteur] {
+        for x in [
+            &mut self.v,
+            &mut self.seuil_adapt,
+            &mut self.entree,
+            &mut self.rapide,
+            &mut self.lente,
+            &mut self.compteur,
+        ] {
             x.fill(0.0);
         }
         self.refract.fill(0);
@@ -90,7 +97,14 @@ impl Etat {
 }
 
 /// Garde les k plus grandes valeurs positives, triées par indice.
-fn k_gagnants(src: &[f32], k: usize, echelle: f32, decalage: u32, tmp: &mut Vec<(u32, f32)>, sortie: &mut Vec<(u32, f32)>) {
+fn k_gagnants(
+    src: &[f32],
+    k: usize,
+    echelle: f32,
+    decalage: u32,
+    tmp: &mut Vec<(u32, f32)>,
+    sortie: &mut Vec<(u32, f32)>,
+) {
     tmp.clear();
     for (i, &x) in src.iter().enumerate() {
         if x > 0.0 {
@@ -124,7 +138,14 @@ impl Tissu {
             }
         }
         let lut = |base: f32| std::array::from_fn(|q| base * e * (0.5 + q as f32 / 255.0));
-        Tissu { p, cibles, poids_q, lut_exc: lut(POIDS_EXC), lut_inh: lut(POIDS_INH), seuil_base: vec![SEUIL_INITIAL; n] }
+        Tissu {
+            p,
+            cibles,
+            poids_q,
+            lut_exc: lut(POIDS_EXC),
+            lut_inh: lut(POIDS_INH),
+            seuil_base: vec![SEUIL_INITIAL; n],
+        }
     }
 
     pub fn pas(&self, e: &mut Etat) {
@@ -157,8 +178,15 @@ impl Tissu {
             e.rapide[i] += 1.0;
             e.lente[i] += 1.0;
             e.compteur[i] += 1.0;
-            let lut = if i < n_exc { &self.lut_exc } else { &self.lut_inh };
-            let (c, q) = (&self.cibles[i * k..(i + 1) * k], &self.poids_q[i * k..(i + 1) * k]);
+            let lut = if i < n_exc {
+                &self.lut_exc
+            } else {
+                &self.lut_inh
+            };
+            let (c, q) = (
+                &self.cibles[i * k..(i + 1) * k],
+                &self.poids_q[i * k..(i + 1) * k],
+            );
             for (&j, &qj) in c.iter().zip(q) {
                 e.entree[j as usize] += lut[qj as usize];
             }
@@ -181,8 +209,19 @@ impl Tissu {
     pub fn fixer_contexte(&self, e: &mut Etat) {
         let mut ctx = Vec::new();
         let nl = self.p.nl();
-        let max = e.compteur[..nl].iter().cloned().fold(0.0f32, f32::max).max(1.0);
-        k_gagnants(&e.compteur[..nl], self.p.k_wta(), 1.0 / max, 0, &mut e.tmp, &mut ctx);
+        let max = e.compteur[..nl]
+            .iter()
+            .cloned()
+            .fold(0.0f32, f32::max)
+            .max(1.0);
+        k_gagnants(
+            &e.compteur[..nl],
+            self.p.k_wta(),
+            1.0 / max,
+            0,
+            &mut e.tmp,
+            &mut ctx,
+        );
         e.contexte = ctx;
     }
 

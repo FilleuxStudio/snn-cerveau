@@ -2,8 +2,8 @@ mod analogie;
 mod bench;
 mod cerveau;
 mod conscience;
-mod discours;
 mod cortex;
+mod discours;
 mod donnees;
 mod hippocampe;
 mod json;
@@ -12,6 +12,7 @@ mod params;
 mod reseau;
 mod rng;
 mod sauvegarde;
+mod semantique;
 mod tokeniseur;
 
 use std::io::{self, BufRead, Write};
@@ -37,11 +38,24 @@ struct Options {
 }
 
 fn lire_options() -> Options {
-    let mut o = Options { p: Params::default(), reinit: false, epoques: 8, eval: false, bench: false, bench_max: 600, bench_rapide: false, lecture_explicite: false, sans_discours: false };
+    let mut o = Options {
+        p: Params::default(),
+        reinit: false,
+        epoques: 8,
+        eval: false,
+        bench: false,
+        bench_max: 600,
+        bench_rapide: false,
+        lecture_explicite: false,
+        sans_discours: false,
+    };
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
     while i < args.len() {
-        let val = |i: usize| args.get(i + 1).and_then(|v| v.replace('_', "").parse::<usize>().ok());
+        let val = |i: usize| {
+            args.get(i + 1)
+                .and_then(|v| v.replace('_', "").parse::<usize>().ok())
+        };
         match args[i].as_str() {
             "--reinit" => o.reinit = true,
             "--eval" => o.eval = true,
@@ -51,30 +65,69 @@ fn lire_options() -> Options {
                 o.bench_rapide = true;
             }
             "--k-adaptatif" => o.p.k_adaptatif = true,
-            "--bench-max" => { o.bench_max = val(i).expect("--bench-max N"); i += 1; }
+            "--bench-max" => {
+                o.bench_max = val(i).expect("--bench-max N");
+                i += 1;
+            }
             "--activite" => {
-                let a: f32 = args.get(i + 1).and_then(|v| v.replace(',', ".").trim_end_matches('%').parse().ok()).expect("--activite PCT");
+                let a: f32 = args
+                    .get(i + 1)
+                    .and_then(|v| v.replace(',', ".").trim_end_matches('%').parse().ok())
+                    .expect("--activite PCT");
                 o.p.activite = (if a > 1.0 { a / 100.0 } else { a }).clamp(0.005, 0.2);
                 i += 1;
             }
             "--prudence" => {
-                o.p.prudence = args.get(i + 1).and_then(|v| v.replace(',', ".").parse::<f32>().ok()).expect("--prudence 0..1").clamp(0.0, 1.0);
+                o.p.prudence = args
+                    .get(i + 1)
+                    .and_then(|v| v.replace(',', ".").parse::<f32>().ok())
+                    .expect("--prudence 0..1")
+                    .clamp(0.0, 1.0);
                 i += 1;
             }
-            "--lecture" => { o.p.n_lecture = val(i).expect("--lecture N"); o.lecture_explicite = true; i += 1; }
+            "--lecture" => {
+                o.p.n_lecture = val(i).expect("--lecture N");
+                o.lecture_explicite = true;
+                i += 1;
+            }
             "--ram" => {
-                o.p.ram_max_go = args.get(i + 1).and_then(|v| v.replace(',', ".").parse().ok()).expect("--ram GO");
+                o.p.ram_max_go = args
+                    .get(i + 1)
+                    .and_then(|v| v.replace(',', ".").parse().ok())
+                    .expect("--ram GO");
                 i += 1;
             }
-            "--neurones" => { o.p.n = val(i).expect("--neurones N"); i += 1; }
-            "--synapses" => { o.p.k_sortie = val(i).expect("--synapses K (par neurone)"); i += 1; }
-            "--threads" => { o.p.threads = val(i).expect("--threads T"); i += 1; }
-            "--epoques" => { o.epoques = val(i).expect("--epoques E"); i += 1; }
-            "--graine" => { o.p.graine = val(i).expect("--graine G") as u64; i += 1; }
+            "--neurones" => {
+                o.p.n = val(i).expect("--neurones N");
+                i += 1;
+            }
+            "--synapses" => {
+                o.p.k_sortie = val(i).expect("--synapses K (par neurone)");
+                i += 1;
+            }
+            "--threads" => {
+                o.p.threads = val(i).expect("--threads T");
+                i += 1;
+            }
+            "--epoques" => {
+                o.epoques = val(i).expect("--epoques E");
+                i += 1;
+            }
+            "--graine" => {
+                o.p.graine = val(i).expect("--graine G") as u64;
+                i += 1;
+            }
             "--sans-conscience" => o.p.conscience = false,
             "--sans-discours" => o.sans_discours = true,
-            "--reflexion" => { o.p.reflexion = val(i).expect("--reflexion K").max(1); i += 1; }
-            "--auto-eval" => { o.p.auto_eval = val(i).expect("--auto-eval N"); i += 1; }
+            "--sans-semantique" => o.p.semantique = false,
+            "--reflexion" => {
+                o.p.reflexion = val(i).expect("--reflexion K").max(1);
+                i += 1;
+            }
+            "--auto-eval" => {
+                o.p.auto_eval = val(i).expect("--auto-eval N");
+                i += 1;
+            }
             a => println!("option inconnue ignorée : {a}"),
         }
         i += 1;
@@ -84,7 +137,7 @@ fn lire_options() -> Options {
 
 fn estimation_memoire(p: &Params, vocab: usize, jetons: usize) -> f32 {
     let cortex = vocab.div_ceil(256) * p.octets_par_bloc();
-    let caches = jetons * (3 * p.k_wta() + 1) * 8;
+    let caches = jetons * (3 * p.k_wta() + 1) * 4; // cache compact (v5) : 4 octets par entrée
     (p.octets_tissu() + cortex + caches) as f32 / 1e9
 }
 
@@ -92,7 +145,15 @@ fn estimation_memoire(p: &Params, vocab: usize, jetons: usize) -> f32 {
 /// Le cache des états du tissu (∝ jetons × k) est le poste qui grossit avec les données.
 fn ajuster_au_budget(o: &Options, fiches: &[donnees::Fiche]) -> Params {
     let mut p = o.p;
-    let jetons: usize = fiches.iter().map(|f| tokeniseur::decouper(&f.reponse).len() + 1).sum();
+    if p.dim() >= cerveau::DIM_MAX {
+        let max = (cerveau::DIM_MAX - 2) / 3;
+        println!("   ⚠️ lecture limitée à {max} neurones (format compact du cache)");
+        p.n_lecture = max;
+    }
+    let jetons: usize = fiches
+        .iter()
+        .map(|f| tokeniseur::decouper(&f.reponse).len() + 1)
+        .sum();
     let mut vocab = std::collections::HashSet::new();
     for f in fiches {
         for m in tokeniseur::decouper(&f.reponse) {
@@ -117,12 +178,18 @@ fn ajuster_au_budget(o: &Options, fiches: &[donnees::Fiche]) -> Params {
         p.ram_max_go,
         estimation_memoire(&p, vocab.len(), jetons)
     );
-    println!("      (pour garder {nl0} neurones de lecture : --ram {:.0} ou --lecture {nl0})", avant.ceil() + 1.0);
+    println!(
+        "      (pour garder {nl0} neurones de lecture : --ram {:.0} ou --lecture {nl0})",
+        avant.ceil() + 1.0
+    );
     p
 }
 
 fn naissance(o: &Options) -> Cerveau {
-    let fiches: Vec<donnees::Fiche> = donnees::charger_dossier(DOSSIER, false).into_iter().filter(|f| f.split == "train").collect();
+    let fiches: Vec<donnees::Fiche> = donnees::charger_dossier(DOSSIER, false)
+        .into_iter()
+        .filter(|f| f.split == "train")
+        .collect();
     let p = ajuster_au_budget(o, &fiches);
     println!(
         "🧠 Naissance d'un cerveau à impulsions : {} neurones, {} synapses, lecture sur {} neurones (k = {}{}), activité cible {:.1} %, {} threads, budget {:.1} Go{}",
@@ -139,13 +206,25 @@ fn naissance(o: &Options) -> Cerveau {
     let _ = donnees::charger_dossier(DOSSIER, true); // affiche le détail par fichier
     let t = Instant::now();
     let mut c = Cerveau::nouveau(p);
-    println!("   🔗 tissu câblé en {:.1} s ({:.2} Go)", t.elapsed().as_secs_f32(), p.octets_tissu() as f32 / 1e9);
-    let phrases: Vec<String> = fiches.iter().flat_map(|f| [f.question.clone(), f.reponse.clone()]).collect();
+    println!(
+        "   🔗 tissu câblé en {:.1} s ({:.2} Go)",
+        t.elapsed().as_secs_f32(),
+        p.octets_tissu() as f32 / 1e9
+    );
+    let phrases: Vec<String> = fiches
+        .iter()
+        .flat_map(|f| [f.question.clone(), f.reponse.clone()])
+        .collect();
     c.maturer(&phrases, 40, true);
     for f in &fiches {
         c.memoriser_cat(&f.question, &f.reponse, &f.categorie);
     }
-    let jetons: usize = c.hippocampe.episodes.iter().map(|e| e.reponse.len() + 1).sum();
+    let jetons: usize = c
+        .hippocampe
+        .episodes
+        .iter()
+        .map(|e| e.reponse.len() + 1)
+        .sum();
     println!(
         "   📚 {} souvenirs, {} mots de vocabulaire, {} jetons — mémoire estimée ≈ {:.2} Go",
         c.hippocampe.episodes.len(),
@@ -154,6 +233,8 @@ fn naissance(o: &Options) -> Cerveau {
         estimation_memoire(&p, c.mots.len(), jetons)
     );
     lire_textes(&mut c);
+    c.p.semantique = o.p.semantique;
+    c.preparer_semantique(DOSSIER); // avant le sommeil : l'auto-évaluation apprend aussi à se fier au sens et au graphe
     c.dormir(o.epoques, 5, true);
     println!("   ✅ prêt en {:.0} s", t.elapsed().as_secs_f32());
     sauver(&c);
@@ -163,7 +244,12 @@ fn naissance(o: &Options) -> Cerveau {
 /// Lit les textes libres de donnees/textes/ (mémoire de lecture).
 fn lire_textes(c: &mut Cerveau) {
     let mut fichiers: Vec<_> = std::fs::read_dir(format!("{DOSSIER}/textes"))
-        .map(|d| d.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "txt")).collect())
+        .map(|d| {
+            d.filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "txt"))
+                .collect()
+        })
         .unwrap_or_default();
     fichiers.sort();
     let mut total = 0;
@@ -173,7 +259,11 @@ fn lire_textes(c: &mut Cerveau) {
         }
     }
     if !fichiers.is_empty() {
-        println!("   📖 {} textes lus ({} phrases en mémoire de lecture)", fichiers.len(), total);
+        println!(
+            "   📖 {} textes lus ({} phrases en mémoire de lecture)",
+            fichiers.len(),
+            total
+        );
     }
 }
 
@@ -184,7 +274,13 @@ fn titre_texte(chemin: &Path, texte: &str) -> String {
         .next()
         .and_then(|l| l.strip_prefix("# "))
         .map(|l| l.split(" (").next().unwrap_or(l).trim().to_string())
-        .unwrap_or_else(|| chemin.file_stem().unwrap_or_default().to_string_lossy().to_string())
+        .unwrap_or_else(|| {
+            chemin
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_string()
+        })
 }
 
 fn sauver(c: &Cerveau) {
@@ -192,7 +288,10 @@ fn sauver(c: &Cerveau) {
     match c.sauver(FICHIER) {
         Ok(_) => {
             let taille = std::fs::metadata(FICHIER).map(|m| m.len()).unwrap_or(0) as f32 / 1e6;
-            println!("💾 sauvegardé dans {FICHIER} ({taille:.0} Mo, {:.1} s)", t.elapsed().as_secs_f32());
+            println!(
+                "💾 sauvegardé dans {FICHIER} ({taille:.0} Mo, {:.1} s)",
+                t.elapsed().as_secs_f32()
+            );
         }
         Err(e) => println!("⚠️ sauvegarde impossible : {e}"),
     }
@@ -215,6 +314,7 @@ fn afficher_aide() {
   /contradictions        les contradictions repérées dans mes souvenirs
   /contexte              de quoi on parle : entités, genre, adjectifs, ce que je sais de toi
   /oublie                effacer la mémoire de la conversation
+  /proches mot           les mots les plus proches par le sens (vecteurs de sens, v5)
   /genSentance [N] [T]   inventer N questions et y répondre, puis N phrases libres
                          (T = température 0..1, 0,8 par défaut)
   /kill                  effacer toute la mémoire (demande confirmation)
@@ -228,26 +328,63 @@ fn afficher_aide() {
 fn afficher_stats(c: &Cerveau) {
     let ep = &c.hippocampe.episodes;
     let conso = ep.iter().filter(|e| e.consolide).count();
-    println!("📊 Neurones : {} | synapses : {} ({:.2} Go)", c.p.n, c.p.synapses(), c.p.octets_tissu() as f32 / 1e9);
-    println!("   Code creux lu : {} neurones actifs sur {} (k-WTA ×3 traces)", c.p.k_wta(), c.p.n);
-    println!("   Lecture : {} neurones de projection | vocabulaire : {} mots | cortex : {:.2} Go", c.p.nl(), c.mots.len(), c.cortex.octets() as f32 / 1e9);
+    println!(
+        "📊 Neurones : {} | synapses : {} ({:.2} Go)",
+        c.p.n,
+        c.p.synapses(),
+        c.p.octets_tissu() as f32 / 1e9
+    );
+    println!(
+        "   Code creux lu : {} neurones actifs sur {} (k-WTA ×3 traces)",
+        c.p.k_wta(),
+        c.p.n
+    );
+    println!(
+        "   Lecture : {} neurones de projection | vocabulaire : {} mots | cortex : {:.2} Go",
+        c.p.nl(),
+        c.mots.len(),
+        c.cortex.octets() as f32 / 1e9
+    );
     println!(
         "   Mémoire estimée : {:.2} Go / budget {:.1} Go — place pour ≈ {} mots nouveaux",
         c.octets_estimes() as f32 / 1e9,
         c.p.ram_max_go,
         c.marge_vocabulaire().max(0)
     );
-    println!("   Cache des états : {:.2} Go", c.octets_caches() as f32 / 1e9);
-    println!("   Souvenirs : {} (dont {} consolidés dans le cortex)", ep.len(), conso);
-    println!("   Lecture : {} textes, {} phrases en mémoire", c.lecture.titres.len(), c.lecture.passages.len());
-    println!("   Activité : {:.1} % des neurones par pas de temps", c.activite * 100.0);
-    println!("   Nouveaux souvenirs depuis le dernier sommeil : {}", c.nouveaux);
-    println!("   Prudence : {:.2} (0 = suppose souvent, 1 = ne suppose jamais ; --prudence)", c.p.prudence);
+    println!(
+        "   Cache des états : {:.2} Go",
+        c.octets_caches() as f32 / 1e9
+    );
+    println!(
+        "   Souvenirs : {} (dont {} consolidés dans le cortex)",
+        ep.len(),
+        conso
+    );
+    println!(
+        "   Lecture : {} textes, {} phrases en mémoire",
+        c.lecture.titres.len(),
+        c.lecture.passages.len()
+    );
+    println!(
+        "   Activité : {:.1} % des neurones par pas de temps",
+        c.activite * 100.0
+    );
+    println!(
+        "   Nouveaux souvenirs depuis le dernier sommeil : {}",
+        c.nouveaux
+    );
+    println!(
+        "   Prudence : {:.2} (0 = suppose souvent, 1 = ne suppose jamais ; --prudence)",
+        c.p.prudence
+    );
 }
 
 fn sommeil_si_besoin(c: &mut Cerveau) {
     if c.nouveaux >= SOMMEIL_AUTO {
-        println!("   😴 {} nouveaux souvenirs : petite sieste de consolidation...", c.nouveaux);
+        println!(
+            "   😴 {} nouveaux souvenirs : petite sieste de consolidation...",
+            c.nouveaux
+        );
         let t = Instant::now();
         let (ok, n) = c.sieste();
         println!("   😊 réveillé ({:.1} s) : {}/{} souvenirs testés consolidés (sommeil complet : /dormir)", t.elapsed().as_secs_f32(), ok, n);
@@ -256,7 +393,10 @@ fn sommeil_si_besoin(c: &mut Cerveau) {
 
 fn afficher_reponse(rep: &cerveau::Reponse, ms: f32) {
     if rep.cycles > 1 {
-        println!("      💭 (j'ai réfléchi en {} étapes : /pourquoi pour le détail)", rep.cycles);
+        println!(
+            "      💭 (j'ai réfléchi en {} étapes : /pourquoi pour le détail)",
+            rep.cycles
+        );
     }
     if std::env::var("SNN_DEBUG").is_ok() {
         if let Some((q, s)) = &rep.plus_proche {
@@ -264,10 +404,32 @@ fn afficher_reponse(rep: &cerveau::Reponse, ms: f32) {
         }
     }
     match rep.source {
-        Source::Cortex => println!("snn > {}   [cortex {:.0} %, {:.0} ms]", rep.texte, rep.confiance * 100.0, ms),
+        Source::Raisonnement => println!(
+            "snn > 🧩 {}   [j'ai déduit de mes faits ({}), {:.0} %, {:.0} ms]",
+            rep.texte,
+            rep.souvenir.as_deref().unwrap_or(""),
+            rep.confiance * 100.0,
+            ms
+        ),
+        Source::Cortex => println!(
+            "snn > {}   [cortex {:.0} %, {:.0} ms]",
+            rep.texte,
+            rep.confiance * 100.0,
+            ms
+        ),
         Source::Hippocampe => {
-            let inc = if rep.inconnus.is_empty() { String::new() } else { format!(", mots inconnus ignorés : {}", rep.inconnus.join(", ")) };
-            println!("snn > {}   [j'ai compris « {} » ({:.0} %{inc}), {:.0} ms]", rep.texte, rep.souvenir.as_deref().unwrap_or(""), rep.confiance * 100.0, ms)
+            let inc = if rep.inconnus.is_empty() {
+                String::new()
+            } else {
+                format!(", mots inconnus ignorés : {}", rep.inconnus.join(", "))
+            };
+            println!(
+                "snn > {}   [j'ai compris « {} » ({:.0} %{inc}), {:.0} ms]",
+                rep.texte,
+                rep.souvenir.as_deref().unwrap_or(""),
+                rep.confiance * 100.0,
+                ms
+            )
         }
         Source::Lecture => println!(
             "snn > 📖 D'après ce que j'ai lu dans « {} » : « {} »   [lecture {:.0} %, {:.0} ms]",
@@ -277,7 +439,11 @@ fn afficher_reponse(rep: &cerveau::Reponse, ms: f32) {
             ms
         ),
         Source::Supposition => {
-            let inc = if rep.inconnus.is_empty() { String::new() } else { format!("je ne connais pas « {} », ", rep.inconnus.join(", ")) };
+            let inc = if rep.inconnus.is_empty() {
+                String::new()
+            } else {
+                format!("je ne connais pas « {} », ", rep.inconnus.join(", "))
+            };
             println!(
                 "snn > 🤔 Je ne suis pas sûr ({inc}je raisonne par analogie avec « {} »), mais je dirais : {}   [supposition {:.0} %, {:.0} ms]",
                 rep.analogie.as_deref().unwrap_or(""),
@@ -312,7 +478,11 @@ fn afficher_reponse(rep: &cerveau::Reponse, ms: f32) {
 /// Vérifie la résolution des références sur les dialogues de test, sans cerveau.
 fn tester_discours() {
     let dl = discours::charger_dialogues(&format!("{DOSSIER}/dialogues/dialogues.jsonl"));
-    let mut d = discours::Discours { lexique: discours::Lexique::charger(&format!("{DOSSIER}/lexique.tsv")), actif: true, ..Default::default() };
+    let mut d = discours::Discours {
+        lexique: discours::Lexique::charger(&format!("{DOSSIER}/lexique.tsv")),
+        actif: true,
+        ..Default::default()
+    };
     let (mut ok, mut n, mut direct_ok, mut direct_n) = (0, 0, 0, 0);
     for x in &dl {
         d.entites.clear();
@@ -328,12 +498,18 @@ fn tester_discours() {
             let bon = tokeniseur::percevoir_phrase(&p.question) == tokeniseur::percevoir_phrase(q);
             ok += bon as usize;
             if !bon {
-                println!("✗ [{}] {:?}\n    obtenu  : {}\n    attendu : {q}", x.genre, x.tours, p.question);
+                println!(
+                    "✗ [{}] {:?}\n    obtenu  : {}\n    attendu : {q}",
+                    x.genre, x.tours, p.question
+                );
             }
         }
         if let Some(m) = &x.contient {
             direct_n += 1;
-            let bon = p.reponse_directe.as_ref().is_some_and(|r| r.to_lowercase().contains(&m.to_lowercase()));
+            let bon = p
+                .reponse_directe
+                .as_ref()
+                .is_some_and(|r| r.to_lowercase().contains(&m.to_lowercase()));
             direct_ok += bon as usize;
             if !bon {
                 println!("✗ [{}] {:?} → {:?}", x.genre, x.tours, p.reponse_directe);
@@ -343,7 +519,42 @@ fn tester_discours() {
     println!("Références : {ok}/{n} · interlocuteur : {direct_ok}/{direct_n}");
 }
 
+/// Vérifie le raisonnement sur le graphe de faits complet, sans cerveau (rapide).
+fn tester_semantique() {
+    let g = semantique::Graphe::charger(&format!("{DOSSIER}/graphe.tsv"));
+    let tests = semantique::charger_tests(&format!("{DOSSIER}/tests_semantique/tests.jsonl"));
+    let mut par: std::collections::BTreeMap<String, (usize, usize)> = Default::default();
+    for t in tests.iter().filter(|t| t.genre != "synonymes") {
+        let r = g.raisonner(&t.question);
+        let bas = r
+            .as_ref()
+            .map(|r| r.texte.to_lowercase())
+            .unwrap_or_default();
+        let ok = if let Some(on) = &t.oui_non {
+            bas.starts_with(on.as_str())
+        } else {
+            t.contient
+                .as_ref()
+                .is_some_and(|m| bas.contains(&m.to_lowercase()))
+        };
+        let e = par.entry(t.genre.clone()).or_default();
+        e.0 += ok as usize;
+        e.1 += 1;
+        if !ok {
+            println!("✗ [{}] {} → {:?}", t.genre, t.question, r.map(|r| r.texte));
+        }
+    }
+    println!("Graphe : {} faits", g.taille());
+    for (k, (ok, n)) in par {
+        println!("   {k:14} {ok}/{n} ({:.1} %)", 100.0 * ok as f32 / n as f32);
+    }
+}
+
 fn main() {
+    if std::env::args().any(|a| a == "--test-semantique") {
+        tester_semantique();
+        return;
+    }
     if std::env::args().any(|a| a == "--test-discours") {
         tester_discours();
         return;
@@ -376,6 +587,8 @@ fn main() {
         naissance(&o)
     };
 
+    c.p.semantique = o.p.semantique;
+    c.preparer_semantique(DOSSIER);
     c.discours.lexique = discours::Lexique::charger(&format!("{DOSSIER}/lexique.tsv"));
     c.discours.apprendre_propres(&c.mots);
     c.discours.actif = !o.sans_discours;
@@ -386,7 +599,12 @@ fn main() {
 
     if o.bench {
         let fiches = donnees::charger_dossier(DOSSIER, false);
-        let ob = bench::OptionsBench { max_par_jeu: o.bench_max, un_essai: 20, dossier: "bench".into(), rapide: o.bench_rapide };
+        let ob = bench::OptionsBench {
+            max_par_jeu: o.bench_max,
+            un_essai: 20,
+            dossier: "bench".into(),
+            rapide: o.bench_rapide,
+        };
         bench::lancer(&mut c, &fiches, &ob);
         return;
     }
@@ -394,7 +612,10 @@ fn main() {
     if o.eval {
         let t = Instant::now();
         let (ok, n) = c.evaluer();
-        println!("🧪 Évaluation : {ok}/{n} souvenirs restitués à l'identique ({:.1} s)", t.elapsed().as_secs_f32());
+        println!(
+            "🧪 Évaluation : {ok}/{n} souvenirs restitués à l'identique ({:.1} s)",
+            t.elapsed().as_secs_f32()
+        );
         for l in c.non_consolides() {
             println!("   ✗ {l}");
         }
@@ -444,8 +665,16 @@ fn main() {
                 }
                 "genSentance" | "gensentance" | "gensentence" | "genSentence" | "genphrase" => {
                     let mut args = reste.split_whitespace();
-                    let n = args.next().and_then(|x| x.parse::<usize>().ok()).unwrap_or(5).clamp(1, 50);
-                    let temp = args.next().and_then(|x| x.replace(',', ".").parse::<f32>().ok()).unwrap_or(0.8).clamp(0.0, 2.0);
+                    let n = args
+                        .next()
+                        .and_then(|x| x.parse::<usize>().ok())
+                        .unwrap_or(5)
+                        .clamp(1, 50);
+                    let temp = args
+                        .next()
+                        .and_then(|x| x.replace(',', ".").parse::<f32>().ok())
+                        .unwrap_or(0.8)
+                        .clamp(0.0, 2.0);
                     if c.hippocampe.episodes.is_empty() {
                         println!("Je n'ai aucun souvenir : apprends-moi d'abord quelque chose.");
                         continue;
@@ -453,7 +682,14 @@ fn main() {
                     println!("🎲 Questions inventées (combinaisons nouvelles de mots connus) et mes réponses :");
                     for _ in 0..n {
                         if let Some((q, inventee)) = c.question_aleatoire() {
-                            println!("toi > {q}{}", if inventee { "   (question inventée)" } else { "" });
+                            println!(
+                                "toi > {q}{}",
+                                if inventee {
+                                    "   (question inventée)"
+                                } else {
+                                    ""
+                                }
+                            );
                             let t = Instant::now();
                             let rep = c.repondre(&q);
                             afficher_reponse(&rep, t.elapsed().as_secs_f32() * 1000.0);
@@ -468,14 +704,41 @@ fn main() {
                     }
                 }
                 "stats" => afficher_stats(&c),
-                "pourquoi" => println!("snn > 💭 {}", if c.p.conscience { c.soi.introspection() } else { "La conscience est désactivée (--sans-conscience).".into() }),
+                "pourquoi" => println!(
+                    "snn > 💭 {}",
+                    if c.p.conscience {
+                        c.soi.introspection()
+                    } else {
+                        "La conscience est désactivée (--sans-conscience).".into()
+                    }
+                ),
                 "contexte" => print!("{}", c.discours.resume()),
+                "proches" => {
+                    let p = c.memsem.sens.proches(reste, 10);
+                    if p.is_empty() {
+                        println!("Je n'ai pas de vecteur de sens pour « {reste} ».");
+                    } else {
+                        println!(
+                            "🧭 Mots proches de « {reste} » par le sens : {}",
+                            p.iter()
+                                .map(|(m, s)| format!("{m} ({s:.2})"))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        );
+                    }
+                }
                 "oublie" => {
                     c.discours.entites.clear();
                     c.discours.faits.clear();
-                    println!("snn > D'accord, j'oublie notre conversation et ce que tu m'as dit de toi.");
+                    println!(
+                        "snn > D'accord, j'oublie notre conversation et ce que tu m'as dit de toi."
+                    );
                 }
-                "conscience" => print!("{}", c.soi.etat((c.nouveaux as f32 / SOMMEIL_AUTO as f32).min(1.0))),
+                "conscience" => print!(
+                    "{}",
+                    c.soi
+                        .etat((c.nouveaux as f32 / SOMMEIL_AUTO as f32).min(1.0))
+                ),
                 "contradictions" => {
                     if c.soi.contradictions.is_empty() {
                         println!("Je n'ai repéré aucune contradiction dans mes souvenirs (elles sont cherchées pendant le sommeil).");
@@ -488,14 +751,23 @@ fn main() {
                 "dormir" => {
                     let t = Instant::now();
                     let (ok, n) = c.dormir(8, 3, true);
-                    println!("😊 réveillé ({:.1} s) : {}/{} souvenirs consolidés", t.elapsed().as_secs_f32(), ok, n);
+                    println!(
+                        "😊 réveillé ({:.1} s) : {}/{} souvenirs consolidés",
+                        t.elapsed().as_secs_f32(),
+                        ok,
+                        n
+                    );
                 }
                 "apprendre" => match reste.split_once('=') {
                     Some((q, r)) if !q.trim().is_empty() && !r.trim().is_empty() => {
                         let nouveau = c.apprendre(q.trim(), r.trim());
                         println!(
                             "snn > {} (souvenir n° {})",
-                            if nouveau { "Compris, je retiens !" } else { "D'accord, je mets à jour." },
+                            if nouveau {
+                                "Compris, je retiens !"
+                            } else {
+                                "D'accord, je mets à jour."
+                            },
                             c.hippocampe.episodes.len()
                         );
                         sommeil_si_besoin(&mut c);
@@ -526,34 +798,58 @@ fn main() {
                 "lire" if Path::new(reste).extension().is_some_and(|x| x == "pdf") => {
                     println!("Je ne sais pas lire les PDF directement : exportez-le en .txt (Aperçu → Fichier → Exporter en texte), puis /lire fichier.txt");
                 }
-                "lire" if Path::new(reste).extension().is_some_and(|x| x == "txt")
-                    && std::fs::read_to_string(reste).map(|t| t.lines().filter(|l| l.contains(" = ")).count() * 2 < t.lines().filter(|l| !l.trim().is_empty()).count()).unwrap_or(false) =>
+                "lire"
+                    if Path::new(reste).extension().is_some_and(|x| x == "txt")
+                        && std::fs::read_to_string(reste)
+                            .map(|t| {
+                                t.lines().filter(|l| l.contains(" = ")).count() * 2
+                                    < t.lines().filter(|l| !l.trim().is_empty()).count()
+                            })
+                            .unwrap_or(false) =>
                 {
                     let t = std::fs::read_to_string(reste).unwrap_or_default();
                     let n = c.lecture.lire(&titre_texte(Path::new(reste), &t), &t);
                     println!("📖 J'ai lu « {reste} » : {n} phrases retenues. Pose-moi des questions dessus !");
                 }
                 "lire" => {
-                    let fiches: Vec<donnees::Fiche> =
-                        donnees::charger_fichier(Path::new(reste)).into_iter().filter(|f| f.split == "train").collect();
+                    let fiches: Vec<donnees::Fiche> = donnees::charger_fichier(Path::new(reste))
+                        .into_iter()
+                        .filter(|f| f.split == "train")
+                        .collect();
                     if fiches.is_empty() {
                         println!("Rien à lire dans « {reste} » (.jsonl, ou .txt « question = réponse »).");
                     } else {
-                        let nouveaux = fiches.iter().filter(|f| c.memoriser_cat(&f.question, &f.reponse, &f.categorie).1).count();
-                        println!("📖 {} fiches, {} nouveaux souvenirs. Je dors pour consolider...", fiches.len(), nouveaux);
+                        let nouveaux = fiches
+                            .iter()
+                            .filter(|f| c.memoriser_cat(&f.question, &f.reponse, &f.categorie).1)
+                            .count();
+                        println!(
+                            "📖 {} fiches, {} nouveaux souvenirs. Je dors pour consolider...",
+                            fiches.len(),
+                            nouveaux
+                        );
                         let (ok, n) = c.dormir(8, 3, true);
                         println!("😊 {ok}/{n} souvenirs consolidés");
                     }
                 }
                 "sens" => match reste.split_once('=') {
                     Some((m, sens)) => match c.apprendre_sens(m, sens) {
-                        Ok(_) => println!("snn > Compris : « {} » veut dire « {} ».", m.trim(), sens.trim()),
+                        Ok(_) => println!(
+                            "snn > Compris : « {} » veut dire « {} ».",
+                            m.trim(),
+                            sens.trim()
+                        ),
                         Err(e) => println!("snn > Je ne peux pas : {e}."),
                     },
-                    None => println!("Usage : /sens mot = expression connue   (ex. /sens ok = d'accord)"),
+                    None => println!(
+                        "Usage : /sens mot = expression connue   (ex. /sens ok = d'accord)"
+                    ),
                 },
                 "quiz" => {
-                    let n = reste.parse::<usize>().unwrap_or(5).min(c.hippocampe.episodes.len());
+                    let n = reste
+                        .parse::<usize>()
+                        .unwrap_or(5)
+                        .min(c.hippocampe.episodes.len());
                     let total = c.hippocampe.episodes.len();
                     for k in 0..n {
                         let i = (k * 7919 + total / 3) % total;
@@ -571,7 +867,17 @@ fn main() {
         let cle_q = tokeniseur::percevoir_phrase(ligne).join(" ");
         if c.p.conscience
             && c.soi.derniere.is_some()
-            && ["pourquoi", "pourquoi ca", "pourquoi tu dis ca", "pourquoi cette reponse", "comment tu sais", "comment tu sais ca", "comment tu le sais", "explique ta reponse"].contains(&cle_q.as_str())
+            && [
+                "pourquoi",
+                "pourquoi ca",
+                "pourquoi tu dis ca",
+                "pourquoi cette reponse",
+                "comment tu sais",
+                "comment tu sais ca",
+                "comment tu le sais",
+                "explique ta reponse",
+            ]
+            .contains(&cle_q.as_str())
         {
             println!("snn > 💭 {}", c.soi.introspection());
             continue;
@@ -580,7 +886,10 @@ fn main() {
         let prep = c.discours.preparer(ligne);
         c.soi.contexte = prep.notes.clone();
         if let Some(r) = prep.reponse_directe {
-            println!("snn > {r}   [mémoire de la conversation, {:.0} ms]", t.elapsed().as_secs_f32() * 1000.0);
+            println!(
+                "snn > {r}   [mémoire de la conversation, {:.0} ms]",
+                t.elapsed().as_secs_f32() * 1000.0
+            );
             der_q = Some(ligne.to_string());
             der_r = Some(r);
             continue;
@@ -590,7 +899,13 @@ fn main() {
         }
         let rep = c.repondre(&prep.question);
         afficher_reponse(&rep, t.elapsed().as_secs_f32() * 1000.0);
-        c.discours.apres_reponse(&rep.texte, matches!(rep.source, Source::Cortex | Source::Hippocampe | Source::Lecture));
+        c.discours.apres_reponse(
+            &rep.texte,
+            matches!(
+                rep.source,
+                Source::Cortex | Source::Hippocampe | Source::Lecture
+            ),
+        );
         let ligne = prep.question.as_str();
         der_q = Some(ligne.to_string());
         der_r = Some(rep.texte);

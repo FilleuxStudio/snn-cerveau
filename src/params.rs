@@ -28,6 +28,8 @@ pub struct Params {
     pub reflexion: usize,
     /// Questions d'auto-évaluation par sommeil (coût ≈ autant de réponses).
     pub auto_eval: usize,
+    /// Sémantique (v5) : vecteurs de sens et raisonnement sur le graphe de faits.
+    pub semantique: bool,
 }
 
 impl Default for Params {
@@ -36,7 +38,9 @@ impl Default for Params {
             n: 100_000,
             k_sortie: 300,
             n_lecture: 12_000,
-            threads: std::thread::available_parallelism().map(|x| x.get()).unwrap_or(4),
+            threads: std::thread::available_parallelism()
+                .map(|x| x.get())
+                .unwrap_or(4),
             graine: 42,
             ram_max_go: 8.0,
             activite: 0.04,
@@ -45,6 +49,7 @@ impl Default for Params {
             conscience: true,
             reflexion: 3,
             auto_eval: 300,
+            semantique: true,
         }
     }
 }

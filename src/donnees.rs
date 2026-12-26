@@ -44,11 +44,21 @@ fn lire_jsonl(chemin: &Path, erreurs: &mut usize) -> Vec<Fiche> {
                     continue;
                 };
                 v.push(Fiche {
-                    id: j.texte_de("id").unwrap_or_else(|| format!("{}-{}", chemin.display(), n + 1)),
+                    id: j
+                        .texte_de("id")
+                        .unwrap_or_else(|| format!("{}-{}", chemin.display(), n + 1)),
                     categorie: j.texte_de("categorie").unwrap_or_else(|| "divers".into()),
                     question: q,
                     reponse: r,
-                    variantes: j.get("variantes").map(|x| x.liste().iter().filter_map(|y| y.texte().map(String::from)).collect()).unwrap_or_default(),
+                    variantes: j
+                        .get("variantes")
+                        .map(|x| {
+                            x.liste()
+                                .iter()
+                                .filter_map(|y| y.texte().map(String::from))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
                     split: j.texte_de("split").unwrap_or_else(|| "train".into()),
                 });
             }
@@ -71,7 +81,11 @@ fn lire_txt(chemin: &Path) -> Vec<Fiche> {
         .filter(|(_, l)| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
         .filter_map(|(n, l)| l.split_once(" = ").map(|(q, r)| (n, q, r)))
         .map(|(n, q, r)| Fiche {
-            id: format!("{}-{}", chemin.file_stem().unwrap_or_default().to_string_lossy(), n + 1),
+            id: format!(
+                "{}-{}",
+                chemin.file_stem().unwrap_or_default().to_string_lossy(),
+                n + 1
+            ),
             categorie: "divers".into(),
             question: q.trim().into(),
             reponse: r.trim().into(),
@@ -84,7 +98,11 @@ fn lire_txt(chemin: &Path) -> Vec<Fiche> {
 /// Charge un fichier (.jsonl ou .txt).
 pub fn charger_fichier(chemin: &Path) -> Vec<Fiche> {
     let mut e = 0;
-    let v = if chemin.extension().is_some_and(|x| x == "jsonl") { lire_jsonl(chemin, &mut e) } else { lire_txt(chemin) };
+    let v = if chemin.extension().is_some_and(|x| x == "jsonl") {
+        lire_jsonl(chemin, &mut e)
+    } else {
+        lire_txt(chemin)
+    };
     if e > 0 {
         println!("   ⚠️ {} lignes ignorées dans {}", e, chemin.display());
     }

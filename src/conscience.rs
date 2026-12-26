@@ -33,8 +33,15 @@ use std::collections::HashMap;
 use crate::tokeniseur::percevoir_phrase;
 
 /// Nombre de traits par candidat.
-pub const NT: usize = 14;
-pub const MODULES: [&str; 4] = ["cortex", "hippocampe", "lecture", "supposition"];
+pub const NT: usize = 15;
+pub const MODULES: [&str; 5] = [
+    "cortex",
+    "hippocampe",
+    "lecture",
+    "supposition",
+    "raisonnement",
+];
+pub const NM: usize = 5;
 pub type Traits = [f32; NT];
 
 pub fn sigmoide(x: f32) -> f32 {
@@ -74,6 +81,8 @@ pub struct Candidat {
     pub substitution: f32,
     /// Trouvé pendant la réflexion en ne gardant que les mots-clés de la question.
     pub mots_cles: bool,
+    /// Trouvé par le SENS de la question (vecteurs de sens, v5), pas par ses mots exacts.
+    pub semantique: bool,
     pub traits: Traits,
     pub fiabilite: f32,
     /// Cycle de réflexion où le candidat est apparu (1 = premier jet).
@@ -81,7 +90,13 @@ pub struct Candidat {
 }
 
 impl Candidat {
-    pub fn nouveau(module: usize, texte: String, brut: f32, question_vue: &str, cycle: usize) -> Self {
+    pub fn nouveau(
+        module: usize,
+        texte: String,
+        brut: f32,
+        question_vue: &str,
+        cycle: usize,
+    ) -> Self {
         Candidat {
             module,
             texte,
@@ -96,6 +111,7 @@ impl Candidat {
             paraphrase: false,
             substitution: 0.0,
             mots_cles: false,
+            semantique: false,
             traits: [0.0; NT],
             fiabilite: 0.0,
             cycle,
@@ -113,20 +129,32 @@ pub struct Contexte {
 /// Métacognition : une régression logistique par module.
 #[derive(Clone)]
 pub struct Metacognition {
-    pub w: [[f32; NT]; 4],
+    pub w: [[f32; NT]; NM],
 }
 
 impl Default for Metacognition {
     /// A priori proche des seuils de la v3 (le système part de ses anciennes
     /// règles fixes, puis les remplace par ce qu'il apprend de lui-même).
     fn default() -> Self {
-        let mut w = [[0.0; NT]; 4];
-        // biais, brut, brut², inconnus, a_inconnus, accord, verif, verif_dispo, sim, long, fatigue, compétence
-        // …, paraphrase, substitution
-        w[0] = [-2.2, 4.5, 0.0, -3.0, -2.5, 1.0, 1.5, -0.75, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0];
-        w[1] = [-6.5, 8.0, 0.0, -1.0, -0.5, 1.0, 1.5, -0.75, 0.0, -1.5, 0.0, 0.5, 3.0, -3.0];
-        w[2] = [-5.0, 6.0, 0.0, -0.5, 0.0, 1.0, 1.0, -0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-        w[3] = [-3.0, 3.0, 0.0, -0.5, 0.0, 1.0, 1.5, -0.75, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let mut w = [[0.0; NT]; NM];
+        // biais, brut, brut², inconnus, a_inconnus, accord, verif, verif_dispo, sim, mots-clés, fatigue, compétence,
+        // paraphrase, substitution, sémantique
+        w[0] = [
+            -2.2, 4.5, 0.0, -3.0, -2.5, 1.0, 1.5, -0.75, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0,
+        ];
+        w[1] = [
+            -6.5, 8.0, 0.0, -1.0, -0.5, 1.0, 1.5, -0.75, 0.0, -1.5, 0.0, 0.5, 3.0, -3.0, -1.0,
+        ];
+        w[2] = [
+            -5.0, 6.0, 0.0, -0.5, 0.0, 1.0, 1.0, -0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        ];
+        w[3] = [
+            -3.0, 3.0, 0.0, -0.5, 0.0, 1.0, 1.5, -0.75, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        ];
+        // raisonnement sur le graphe de faits : fiable a priori (faits appris, chaîne explicite)
+        w[4] = [
+            -1.0, 4.5, 0.0, -0.5, 0.0, 1.0, 0.5, -0.25, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        ];
         Metacognition { w }
     }
 }
@@ -148,13 +176,24 @@ impl Metacognition {
 }
 
 /// Calcule les traits et la fiabilité de chaque candidat.
-pub fn evaluer(cands: &mut [Candidat], ctx: &Contexte, meta: &Metacognition, competence: impl Fn(&str) -> f32) {
+pub fn evaluer(
+    cands: &mut [Candidat],
+    ctx: &Contexte,
+    meta: &Metacognition,
+    competence: impl Fn(&str) -> f32,
+) {
     let cles: Vec<String> = cands.iter().map(|c| cle(&c.texte)).collect();
     let n = cands.len();
     for i in 0..n {
-        let accord = (0..n).filter(|&j| j != i && cands[j].module != cands[i].module && cles[j] == cles[i]).count() as f32;
+        let accord = (0..n)
+            .filter(|&j| j != i && cands[j].module != cands[i].module && cles[j] == cles[i])
+            .count() as f32;
         let c = &mut cands[i];
-        let comp = if c.categorie.is_empty() { 0.5 } else { competence(&c.categorie) };
+        let comp = if c.categorie.is_empty() {
+            0.5
+        } else {
+            competence(&c.categorie)
+        };
         c.traits = [
             1.0,
             c.brut,
@@ -170,6 +209,7 @@ pub fn evaluer(cands: &mut [Candidat], ctx: &Contexte, meta: &Metacognition, com
             comp,
             c.paraphrase as u8 as f32,
             c.substitution,
+            c.semantique as u8 as f32,
         ];
         c.fiabilite = meta.fiabilite(c.module, &c.traits);
     }
@@ -201,16 +241,26 @@ pub struct Decision {
 /// Compétition dans l'espace de travail global.
 pub fn competition(cands: &[Candidat], beta: f32, theta: f32) -> Decision {
     if cands.is_empty() {
-        return Decision { gagnant: None, ignition: false, poids: Vec::new() };
+        return Decision {
+            gagnant: None,
+            ignition: false,
+            poids: Vec::new(),
+        };
     }
     let z: Vec<f32> = cands.iter().map(|c| beta * logit(c.fiabilite)).collect();
     let m = z.iter().cloned().fold(f32::MIN, f32::max);
     let e: Vec<f32> = z.iter().map(|x| (x - m).exp()).collect();
     let s: f32 = e.iter().sum();
     let poids: Vec<f32> = e.iter().map(|x| x / s).collect();
-    let g = (0..cands.len()).max_by(|&a, &b| cands[a].fiabilite.partial_cmp(&cands[b].fiabilite).unwrap()).unwrap();
+    let g = (0..cands.len())
+        .max_by(|&a, &b| cands[a].fiabilite.partial_cmp(&cands[b].fiabilite).unwrap())
+        .unwrap();
     let ignition = cands[g].fiabilite >= theta && poids[g] > 0.5;
-    Decision { gagnant: Some(g), ignition, poids }
+    Decision {
+        gagnant: Some(g),
+        ignition,
+        poids,
+    }
 }
 
 /// Ce qui s'est passé pendant la dernière réponse (pour l'introspection).
@@ -265,7 +315,9 @@ impl ModeleDeSoi {
         let t = self.derniere.as_ref()?;
         let g = t.gagnant?;
         let c = t.candidats[g].clone();
-        let s = self.meta.apprendre(c.module, &c.traits, juste as u8 as f32, 0.3);
+        let s = self
+            .meta
+            .apprendre(c.module, &c.traits, juste as u8 as f32, 0.3);
         self.noter(&c.categorie, juste);
         self.surprise = 0.9 * self.surprise + 0.1 * s;
         Some(s)
@@ -278,7 +330,10 @@ impl ModeleDeSoi {
         };
         let mut s = String::new();
         if !self.contexte.is_empty() {
-            s += &format!("D'après notre conversation, j'ai compris : {}. ", self.contexte.join(" ; "));
+            s += &format!(
+                "D'après notre conversation, j'ai compris : {}. ",
+                self.contexte.join(" ; ")
+            );
         }
         s += &format!("Pour « {} » : ", t.question);
         if t.cycles > 1 {
@@ -288,16 +343,40 @@ impl ModeleDeSoi {
             }
         }
         let mut ordre: Vec<usize> = (0..t.candidats.len()).collect();
-        ordre.sort_by(|&a, &b| t.candidats[b].fiabilite.partial_cmp(&t.candidats[a].fiabilite).unwrap());
+        ordre.sort_by(|&a, &b| {
+            t.candidats[b]
+                .fiabilite
+                .partial_cmp(&t.candidats[a].fiabilite)
+                .unwrap()
+        });
         for (rang, &i) in ordre.iter().take(3).enumerate() {
             let c = &t.candidats[i];
             let qui = match c.module {
                 0 => "mon cortex a produit".to_string(),
-                1 => format!("ma mémoire (hippocampe) m'a rappelé « {} »", c.souvenir.clone().unwrap_or_default()),
-                2 => format!("je me suis souvenu d'une lecture ({})", c.souvenir.clone().unwrap_or_default()),
-                _ => format!("j'ai supposé par analogie avec « {} »", c.analogie.clone().unwrap_or_default()),
+                1 if c.semantique => format!(
+                    "le sens de ta question m'a rappelé « {} »",
+                    c.souvenir.clone().unwrap_or_default()
+                ),
+                1 => format!(
+                    "ma mémoire (hippocampe) m'a rappelé « {} »",
+                    c.souvenir.clone().unwrap_or_default()
+                ),
+                4 => format!(
+                    "j'ai raisonné sur mes faits ({})",
+                    c.souvenir.clone().unwrap_or_default()
+                ),
+                2 => format!(
+                    "je me suis souvenu d'une lecture ({})",
+                    c.souvenir.clone().unwrap_or_default()
+                ),
+                _ => format!(
+                    "j'ai supposé par analogie avec « {} »",
+                    c.analogie.clone().unwrap_or_default()
+                ),
             };
-            let verif = c.verif.map_or(String::new(), |v| format!(", vérifiée par le cortex à {:.0} %", v * 100.0));
+            let verif = c.verif.map_or(String::new(), |v| {
+                format!(", vérifiée par le cortex à {:.0} %", v * 100.0)
+            });
             s += &format!(
                 "{}{qui} → « {} » (signal {:.0} %{verif} ; j'estime avoir raison à {:.0} %). ",
                 if rang == 0 { "" } else { "Autre piste : " },
@@ -312,7 +391,10 @@ impl ModeleDeSoi {
         if t.ignition {
             if let Some(g) = t.gagnant {
                 let c = &t.candidats[g];
-                s += &format!("Cette réponse a gagné ma compétition interne ({:.0} % du poids).", t.poids[g] * 100.0);
+                s += &format!(
+                    "Cette réponse a gagné ma compétition interne ({:.0} % du poids).",
+                    t.poids[g] * 100.0
+                );
                 if !c.categorie.is_empty() {
                     if let Some(&(comp, n)) = self.competence.get(&c.categorie) {
                         if n >= 5 {
@@ -346,14 +428,26 @@ impl ModeleDeSoi {
                 100.0 * self.ignitions.0 as f32 / self.ignitions.1 as f32
             );
         }
-        s += &format!("   Fatigue (souvenirs depuis le dernier sommeil) : {:.0} %\n", fatigue * 100.0);
-        let mut comp: Vec<(&String, &(f32, u32))> = self.competence.iter().filter(|c| c.1 .1 >= 5).collect();
+        s += &format!(
+            "   Fatigue (souvenirs depuis le dernier sommeil) : {:.0} %\n",
+            fatigue * 100.0
+        );
+        let mut comp: Vec<(&String, &(f32, u32))> =
+            self.competence.iter().filter(|c| c.1 .1 >= 5).collect();
         comp.sort_by(|a, b| b.1 .0.partial_cmp(&a.1 .0).unwrap());
         if !comp.is_empty() {
-            let f = |v: &[(&String, &(f32, u32))]| v.iter().map(|(k, c)| format!("{k} {:.0} %", c.0 * 100.0)).collect::<Vec<_>>().join(", ");
+            let f = |v: &[(&String, &(f32, u32))]| {
+                v.iter()
+                    .map(|(k, c)| format!("{k} {:.0} %", c.0 * 100.0))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
             s += &format!("   Je suis fort en : {}\n", f(&comp[..comp.len().min(4)]));
             if comp.len() > 4 {
-                s += &format!("   Je dois progresser en : {}\n", f(&comp[comp.len() - comp.len().min(4)..]));
+                s += &format!(
+                    "   Je dois progresser en : {}\n",
+                    f(&comp[comp.len() - comp.len().min(4)..])
+                );
             }
         }
         for (m, nom) in MODULES.iter().enumerate() {
@@ -361,7 +455,10 @@ impl ModeleDeSoi {
             s += &format!("   Confiance apprise en mon {nom} : poids du signal {:+.1}, de l'accord {:+.1}, de la vérification {:+.1}\n", w[1], w[5], w[6]);
         }
         if !self.contradictions.is_empty() {
-            s += &format!("   🤔 {} contradictions repérées dans mes souvenirs (/contradictions)\n", self.contradictions.len());
+            s += &format!(
+                "   🤔 {} contradictions repérées dans mes souvenirs (/contradictions)\n",
+                self.contradictions.len()
+            );
         }
         s
     }
@@ -369,11 +466,56 @@ impl ModeleDeSoi {
 
 /// Mots de remplissage qu'on retire en se reformulant la question.
 const REMPLISSAGE_DEBUT: &[&str] = &[
-    "dis-moi", "dis", "moi", "au", "fait", "salut", "bonjour", "bonsoir", "coucou", "hé", "he", "eh", "leffy", "alors", "bon", "bah",
-    "ben", "franchement", "écoute", "tiens", "oh", "ah", "euh", "voilà", "ok", "honnêtement", "excuse-moi", "sinon", "et", "rapidement",
-    "aide-moi", "donc", "dis-moi,", "stp", "svp",
+    "dis-moi",
+    "dis",
+    "moi",
+    "au",
+    "fait",
+    "salut",
+    "bonjour",
+    "bonsoir",
+    "coucou",
+    "hé",
+    "he",
+    "eh",
+    "leffy",
+    "alors",
+    "bon",
+    "bah",
+    "ben",
+    "franchement",
+    "écoute",
+    "tiens",
+    "oh",
+    "ah",
+    "euh",
+    "voilà",
+    "ok",
+    "honnêtement",
+    "excuse-moi",
+    "sinon",
+    "et",
+    "rapidement",
+    "aide-moi",
+    "donc",
+    "dis-moi,",
+    "stp",
+    "svp",
 ];
-const REMPLISSAGE_FIN: &[&str] = &["stp", "svp", "s'il te plaît", "s'il te plait", "merci", "tu sais", "leffy", "déjà", "haha", "quoi", "tu vois", "voilà"];
+const REMPLISSAGE_FIN: &[&str] = &[
+    "stp",
+    "svp",
+    "s'il te plaît",
+    "s'il te plait",
+    "merci",
+    "tu sais",
+    "leffy",
+    "déjà",
+    "haha",
+    "quoi",
+    "tu vois",
+    "voilà",
+];
 
 /// Reformulation pour soi-même : retire politesses et tics de langage.
 /// « Dis-moi Leffy, quelle est la capitale du Japon stp ? » → « quelle est la capitale du Japon ? »
@@ -391,12 +533,18 @@ pub fn reformuler(q: &str) -> Option<String> {
         let premier = t.split_whitespace().next().unwrap_or("").to_lowercase();
         let p = premier.trim_end_matches([',', ':']);
         if REMPLISSAGE_DEBUT.contains(&p) && t.split_whitespace().count() > 2 {
-            t = t[t.find(char::is_whitespace).unwrap()..].trim_start().to_string();
+            t = t[t.find(char::is_whitespace).unwrap()..]
+                .trim_start()
+                .to_string();
         }
         let bas = t.to_lowercase();
         for f in REMPLISSAGE_FIN {
             if bas.ends_with(f) && bas.len() > f.len() + 6 {
-                t = t[..t.len() - f.len()].trim_end().trim_end_matches(',').trim_end().to_string();
+                t = t[..t.len() - f.len()]
+                    .trim_end()
+                    .trim_end_matches(',')
+                    .trim_end()
+                    .to_string();
                 break;
             }
         }
@@ -419,8 +567,14 @@ mod tests {
 
     #[test]
     fn reformulation() {
-        assert_eq!(reformuler("Dis-moi Leffy, quelle est la capitale du Japon stp ?").as_deref(), Some("quelle est la capitale du Japon ?"));
-        assert_eq!(reformuler("Petite question : qui a écrit Germinal ?").as_deref(), Some("qui a écrit Germinal ?"));
+        assert_eq!(
+            reformuler("Dis-moi Leffy, quelle est la capitale du Japon stp ?").as_deref(),
+            Some("quelle est la capitale du Japon ?")
+        );
+        assert_eq!(
+            reformuler("Petite question : qui a écrit Germinal ?").as_deref(),
+            Some("qui a écrit Germinal ?")
+        );
         assert_eq!(reformuler("Quelle est la capitale du Japon ?"), None);
     }
 
@@ -432,6 +586,9 @@ mod tests {
         b.fiabilite = 0.3;
         assert!(competition(&[a.clone(), b.clone()], 1.0, 0.5).ignition);
         b.fiabilite = 0.9;
-        assert!(!competition(&[a, b], 1.0, 0.5).ignition, "deux pistes fortes et contradictoires : pas d'ignition");
+        assert!(
+            !competition(&[a, b], 1.0, 0.5).ignition,
+            "deux pistes fortes et contradictoires : pas d'ignition"
+        );
     }
 }

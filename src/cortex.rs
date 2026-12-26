@@ -34,7 +34,11 @@ fn logits_bloc(bloc: &[f32], x: &[(u32, f32)], z: &mut [f32]) {
 
 impl Cortex {
     pub fn nouveau(dim: usize) -> Self {
-        Cortex { dim, vocab: 0, blocs: Vec::new() }
+        Cortex {
+            dim,
+            vocab: 0,
+            blocs: Vec::new(),
+        }
     }
 
     pub fn ajuster_vocab(&mut self, vocab: usize) {
@@ -79,7 +83,12 @@ impl Cortex {
 
     /// Apprentissage par lot (les jetons d'un lot sont indépendants grâce au
     /// cache des états). Renvoie la surprise moyenne (-log p).
-    pub fn entrainer_lot(&mut self, lot: &[(&[(u32, f32)], u32)], taux: f32, threads: usize) -> f32 {
+    pub fn entrainer_lot(
+        &mut self,
+        lot: &[(&[(u32, f32)], u32)],
+        taux: f32,
+        threads: usize,
+    ) -> f32 {
         let (nb, t, vocab) = (self.blocs.len(), lot.len(), self.vocab);
         if t == 0 {
             return 0.0;

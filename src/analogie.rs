@@ -41,7 +41,9 @@ pub fn ressemble(a: &str, b: &str) -> bool {
     for i in 1..=a.len() {
         let mut cour = vec![i; b.len() + 1];
         for j in 1..=b.len() {
-            cour[j] = (prec[j] + 1).min(cour[j - 1] + 1).min(prec[j - 1] + (a[i - 1] != b[j - 1]) as usize);
+            cour[j] = (prec[j] + 1)
+                .min(cour[j - 1] + 1)
+                .min(prec[j - 1] + (a[i - 1] != b[j - 1]) as usize);
         }
         prec = cour;
     }
@@ -56,18 +58,29 @@ fn analyser(t: &str) -> (Vec<String>, Vec<Option<String>>) {
 }
 
 /// Régions de différence entre deux suites (plus longue sous-séquence commune).
-fn differences(a: &[String], b: &[String]) -> Vec<(std::ops::Range<usize>, std::ops::Range<usize>)> {
+fn differences(
+    a: &[String],
+    b: &[String],
+) -> Vec<(std::ops::Range<usize>, std::ops::Range<usize>)> {
     let (n, m) = (a.len(), b.len());
     let mut l = vec![vec![0u16; m + 1]; n + 1];
     for i in (0..n).rev() {
         for j in (0..m).rev() {
-            l[i][j] = if a[i] == b[j] { l[i + 1][j + 1] + 1 } else { l[i + 1][j].max(l[i][j + 1]) };
+            l[i][j] = if a[i] == b[j] {
+                l[i + 1][j + 1] + 1
+            } else {
+                l[i + 1][j].max(l[i][j + 1])
+            };
         }
     }
     let (mut i, mut j) = (0, 0);
     let mut regions = Vec::new();
     let (mut da, mut db) = (None::<usize>, None::<usize>);
-    let fermer = |i: usize, j: usize, da: &mut Option<usize>, db: &mut Option<usize>, regions: &mut Vec<_>| {
+    let fermer = |i: usize,
+                  j: usize,
+                  da: &mut Option<usize>,
+                  db: &mut Option<usize>,
+                  regions: &mut Vec<_>| {
         if da.is_some() || db.is_some() {
             regions.push((da.unwrap_or(i)..i, db.unwrap_or(j)..j));
             *da = None;
@@ -98,9 +111,12 @@ fn differences(a: &[String], b: &[String]) -> Vec<(std::ops::Range<usize>, std::
 /// (peu fréquent dans l'ensemble des réponses).
 /// Mots interrogatifs et outils : ils changent souvent d'une formulation à
 /// l'autre sans changer le sens (« c'est quoi » / « qu'est-ce que »).
-const OUTILS: &[&str] = &["c", "est", "ce", "que", "qu", "quoi", "quel", "quelle", "quels", "quelles", "qui", "comment",
-    "combien", "pourquoi", "quand", "ou", "dis", "moi", "un", "une", "le", "la", "les", "l", "de", "du", "des", "d", "a", "as", "tu", "t",
-    "salut", "bonjour", "coucou", "hello", "hey", "ok", "alors", "bon", "et", "eh", "stp", "svp", "merci", "donc", "aussi", "vraiment"];
+const OUTILS: &[&str] = &[
+    "c", "est", "ce", "que", "qu", "quoi", "quel", "quelle", "quels", "quelles", "qui", "comment",
+    "combien", "pourquoi", "quand", "ou", "dis", "moi", "un", "une", "le", "la", "les", "l", "de",
+    "du", "des", "d", "a", "as", "tu", "t", "salut", "bonjour", "coucou", "hello", "hey", "ok",
+    "alors", "bon", "et", "eh", "stp", "svp", "merci", "donc", "aussi", "vraiment",
+];
 
 pub fn construire(
     question: &str,
@@ -127,12 +143,15 @@ pub fn construire(
     // Substitutions : mots retirés (perçus) → mots ajoutés (bruts, tels que tapés)
     // Un mot inconnu ajouté qui ne ressemble à aucun mot retiré = vraie nouveauté
     let nouveaute = regions.iter().any(|(a, b)| {
-        b.clone().any(|k| !connu(&sq[k]) && !sm[a.clone()].iter().any(|r| ressemble(r, &sq[k])))
+        b.clone()
+            .any(|k| !connu(&sq[k]) && !sm[a.clone()].iter().any(|r| ressemble(r, &sq[k])))
     });
     // Substitutions positionnelles : (mots retirés, mots ajoutés, rang de
     // l'occurrence) — dans « 3 plus 3 » → « 13 plus 3 », seul le 1er « 3 » change.
     let occurrences = |seq: &[String], motif: &[String], jusqua: usize| {
-        (0..jusqua).filter(|&i| i + motif.len() <= seq.len() && seq[i..i + motif.len()] == *motif).count()
+        (0..jusqua)
+            .filter(|&i| i + motif.len() <= seq.len() && seq[i..i + motif.len()] == *motif)
+            .count()
     };
     let subs: Vec<(Vec<String>, Vec<String>, usize)> = regions
         .iter()
@@ -140,7 +159,11 @@ pub fn construire(
         .map(|(a, b)| {
             let retire = sm[a.clone()].to_vec();
             let rang = occurrences(&sm, &retire, a.start);
-            (retire, b.clone().map(|k| bq[idx_q[k]].clone()).collect(), rang)
+            (
+                retire,
+                b.clone().map(|k| bq[idx_q[k]].clone()).collect(),
+                rang,
+            )
         })
         .collect();
     let mut vus = vec![0usize; subs.len()];
@@ -152,7 +175,8 @@ pub fn construire(
     'externe: while i < br.len() {
         for (n, (retire, ajoute, rang)) in subs.iter().enumerate() {
             let l = retire.len();
-            if i + l <= br.len() && (0..l).all(|k| pr[i + k].as_deref() == Some(retire[k].as_str())) {
+            if i + l <= br.len() && (0..l).all(|k| pr[i + k].as_deref() == Some(retire[k].as_str()))
+            {
                 vus[n] += 1;
                 if vus[n] - 1 != *rang {
                     continue;
@@ -190,7 +214,9 @@ pub fn construire(
     // (« c'est quoi un PC » n'est pas une reformulation de « c'est vrai ? »).
     if paraphrase {
         let perdu = sq.iter().any(|w| {
-            !OUTILS.contains(&w.as_str()) && connu(w) && !sm.iter().any(|m| m == w || ressemble(m, w))
+            !OUTILS.contains(&w.as_str())
+                && connu(w)
+                && !sm.iter().any(|m| m == w || ressemble(m, w))
         });
         if perdu {
             return None;
@@ -201,7 +227,12 @@ pub fn construire(
     if let (Some(&a), Some(&b)) = (trous.first(), trous.last()) {
         trous = (a..=b).collect();
     }
-    Some(Gabarit { jetons, trous, paraphrase, nouveaute })
+    Some(Gabarit {
+        jetons,
+        trous,
+        paraphrase,
+        nouveaute,
+    })
 }
 
 #[cfg(test)]
@@ -210,26 +241,75 @@ mod tests {
     #[test]
     fn capitale() {
         let rare = |m: &str| m == "riga";
-        let g = construire("Quelle est la capitale de la Lituanie ?", "Quelle est la capitale de la Lettonie ?", "La capitale de la Lettonie est Riga.", rare, |_| true).unwrap();
+        let g = construire(
+            "Quelle est la capitale de la Lituanie ?",
+            "Quelle est la capitale de la Lettonie ?",
+            "La capitale de la Lettonie est Riga.",
+            rare,
+            |_| true,
+        )
+        .unwrap();
         assert_eq!(g.jetons.join(" "), "La capitale de la Lituanie est Riga .");
         assert_eq!(g.trous, vec![6]);
-        let g2 = construire("Combien font 13 plus 3 ?", "Combien font 3 plus 3 ?", "3 plus 3 font 6.", |m| m == "6", |_| true).unwrap();
+        let g2 = construire(
+            "Combien font 13 plus 3 ?",
+            "Combien font 3 plus 3 ?",
+            "3 plus 3 font 6.",
+            |m| m == "6",
+            |_| true,
+        )
+        .unwrap();
         assert_eq!(g2.jetons.join(" "), "13 plus 3 font 6 .");
-        let g3 = construire("C'est quoi Youtube ?", "C'est faux", "Oups ! donne-moi la bonne réponse.", |_| false, |m| m != "youtube").unwrap();
+        let g3 = construire(
+            "C'est quoi Youtube ?",
+            "C'est faux",
+            "Oups ! donne-moi la bonne réponse.",
+            |_| false,
+            |m| m != "youtube",
+        )
+        .unwrap();
         assert!(g3.paraphrase && g3.nouveaute);
-        let g4 = construire("Tu t'appels comment ?", "Comment tu t'appelles ?", "Je m'appelle Leffy.", |_| false, |m| m != "appels").unwrap();
+        let g4 = construire(
+            "Tu t'appels comment ?",
+            "Comment tu t'appelles ?",
+            "Je m'appelle Leffy.",
+            |_| false,
+            |m| m != "appels",
+        )
+        .unwrap();
         assert!(g4.paraphrase && !g4.nouveaute);
         assert!(ressemble("appels", "appelles") && !ressemble("youtube", "faux"));
-        assert!(construire("C'est quoi un PC ?", "C'est vrai ?", "Oui !", |_| false, |_| true).is_none());
-        let g5 = construire("C'est quoi Docker ?", "Qu'est-ce que Docker ?", "Docker est un outil.", |_| false, |_| true).unwrap();
+        assert!(construire(
+            "C'est quoi un PC ?",
+            "C'est vrai ?",
+            "Oui !",
+            |_| false,
+            |_| true
+        )
+        .is_none());
+        let g5 = construire(
+            "C'est quoi Docker ?",
+            "Qu'est-ce que Docker ?",
+            "Docker est un outil.",
+            |_| false,
+            |_| true,
+        )
+        .unwrap();
         assert!(g5.paraphrase);
     }
 }
 
 /// Mots « réponse » d'un souvenir : la première suite de mots rares de la
 /// réponse absents de la question (« Tokyo », « Émile Zola », « 1802 »).
-pub fn reponse_propre(question: &str, reponse: &str, rare: impl Fn(&str) -> bool) -> Option<Vec<String>> {
-    let pq: HashSet<String> = decouper(question).iter().filter_map(|m| percevoir(m)).collect();
+pub fn reponse_propre(
+    question: &str,
+    reponse: &str,
+    rare: impl Fn(&str) -> bool,
+) -> Option<Vec<String>> {
+    let pq: HashSet<String> = decouper(question)
+        .iter()
+        .filter_map(|m| percevoir(m))
+        .collect();
     let mut run: Vec<String> = Vec::new();
     for j in decouper(reponse) {
         let ok = percevoir(&j).is_some_and(|p| !pq.contains(&p) && rare(&p));
@@ -239,7 +319,11 @@ pub fn reponse_propre(question: &str, reponse: &str, rare: impl Fn(&str) -> bool
             break;
         }
     }
-    if run.is_empty() { None } else { Some(run) }
+    if run.is_empty() {
+        None
+    } else {
+        Some(run)
+    }
 }
 
 /// Deux questions ont-elles la même forme ? (au plus 2 mots qui changent)

@@ -51,3 +51,6 @@ desktop.ini
 # Secrets éventuels (ne jamais publier)
 .env
 *.key
+
+# Mesures locales (outils/mesures.py) ; les graphiques publiés sont dans docs/
+/mesures/

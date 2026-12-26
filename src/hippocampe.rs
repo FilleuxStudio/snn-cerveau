@@ -62,7 +62,11 @@ impl Hippocampe {
     }
 
     fn norme(&self, mots: &[String]) -> f32 {
-        mots.iter().map(|m| self.poids(m).powi(2)).sum::<f32>().sqrt().max(1e-6)
+        mots.iter()
+            .map(|m| self.poids(m).powi(2))
+            .sum::<f32>()
+            .sqrt()
+            .max(1e-6)
     }
 
     /// Enregistre un souvenir. Renvoie (indice, est_nouveau, réponse_changée).
@@ -84,25 +88,49 @@ impl Hippocampe {
             self.index.entry(m.clone()).or_default().push(k as u32);
         }
         self.exact.insert(cle(question), k);
-        self.episodes.push(Episode { question: question.trim().to_string(), reponse, force: 1.0, consolide: false, categorie: "appris".into(), mots });
+        self.episodes.push(Episode {
+            question: question.trim().to_string(),
+            reponse,
+            force: 1.0,
+            consolide: false,
+            categorie: "appris".into(),
+            mots,
+        });
         (k, true, true)
     }
 
-    pub fn ajouter_charge(&mut self, question: String, reponse: Vec<u32>, force: f32, consolide: bool) {
+    pub fn ajouter_charge(
+        &mut self,
+        question: String,
+        reponse: Vec<u32>,
+        force: f32,
+        consolide: bool,
+    ) {
         let mots = uniques(&question);
         let k = self.episodes.len();
         for m in &mots {
             self.index.entry(m.clone()).or_default().push(k as u32);
         }
         self.exact.insert(cle(&question), k);
-        self.episodes.push(Episode { question, reponse, force, consolide, categorie: "appris".into(), mots });
+        self.episodes.push(Episode {
+            question,
+            reponse,
+            force,
+            consolide,
+            categorie: "appris".into(),
+            mots,
+        });
     }
 
     /// Similarité cosinus entre une question et UN souvenir donné.
     pub fn similarite(&self, question: &str, k: usize) -> f32 {
         let mots = uniques(question);
         let ep = &self.episodes[k];
-        let commun: f32 = mots.iter().filter(|m| ep.mots.contains(m)).map(|m| self.poids(m).powi(2)).sum();
+        let commun: f32 = mots
+            .iter()
+            .filter(|m| ep.mots.contains(m))
+            .map(|m| self.poids(m).powi(2))
+            .sum();
         commun / (self.norme(&mots) * self.norme(&ep.mots))
     }
 
@@ -115,7 +143,12 @@ impl Hippocampe {
     /// Les k souvenirs les plus proches. Avec `ignorer_inconnus`, les mots
     /// jamais vus sont mis de côté (utile pour chercher une analogie :
     /// « capitale de la Lituanie » ressemble à « capitale de la Lettonie »).
-    pub fn rappeler_k(&self, question: &str, k: usize, ignorer_inconnus: bool) -> Vec<(usize, f32)> {
+    pub fn rappeler_k(
+        &self,
+        question: &str,
+        k: usize,
+        ignorer_inconnus: bool,
+    ) -> Vec<(usize, f32)> {
         let mut mots = uniques(question);
         if ignorer_inconnus {
             mots.retain(|m| self.index.contains_key(m));
@@ -133,8 +166,15 @@ impl Hippocampe {
             }
         }
         let nq = self.norme(&mots);
-        let mut v: Vec<(usize, f32)> =
-            scores.into_iter().map(|(e, s)| (e as usize, s / (nq * self.norme(&self.episodes[e as usize].mots)))).collect();
+        let mut v: Vec<(usize, f32)> = scores
+            .into_iter()
+            .map(|(e, s)| {
+                (
+                    e as usize,
+                    s / (nq * self.norme(&self.episodes[e as usize].mots)),
+                )
+            })
+            .collect();
         v.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap().then(a.0.cmp(&b.0)));
         v.truncate(k);
         v

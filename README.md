@@ -1,4 +1,4 @@
-# 🧠 snn-cerveau v4.5 — « Leffy », conscience fonctionnelle et mémoire de conversation
+# 🧠 snn-cerveau v5 — « Leffy » : un cerveau à impulsions qui comprend, raisonne et converse
 
 Un cerveau artificiel **à impulsions** (SNN) écrit en Rust **sans aucune dépendance** :
 **100 000 neurones et 30 millions de synapses** par défaut (réglage économe : **≤ 8 Go de RAM**,
@@ -69,6 +69,67 @@ Option `--sans-conscience` pour revenir au comportement de la v3, `--reflexion K
 | **v3** | Mémoire trop gourmande, pas de mesure, pas de personnalité | Synapses compactes (**5 octets** : cible + poids u8 avec table), population de lecture, **250 000 neurones / 300 M synapses dans 4–5 Go**. Persona **Leffy**. Format **JSONL normalisé** et sourcé, scripts **Wikidata** (CC0), dictionnaire, textes du domaine public. **Banc d'essai** (exactitude, macro, F1, abstention, calibration, un essai, oubli, énergie). **Supposition par analogie**, prudence, **mémoire de lecture** (citations), sieste rapide, `/kill`, `/stop`, `/genSentance`. Ensuite : jeu de données porté à **2 Mo par fichier** (reformulations, sans mention d'IA externe), **ajustement automatique au budget RAM**, barre de progression des états du tissu. |
 | **v4** | Seuils de décision fixés à la main ; aucune idée de sa propre fiabilité ; aucun moyen d'expliquer ses réponses ; naissance silencieuse pendant des heures sur un gros cerveau | **Conscience fonctionnelle** (`src/conscience.rs`) : espace de travail global (compétition et *ignition*), **modèle de soi** qui apprend quand se fier à chaque module (auto-évaluation pendant le sommeil, `/bien`, `/corriger`), attention qui module le rejeu, **réflexion** en plusieurs cycles (reformulation, mots-clés, vérification), distinction **familiarité / souvenir précis**. Introspection : `/pourquoi`, `/conscience`, `/contradictions`. **Mesuré** : généralisation 35 % → 55 %, erreurs affirmées 3,1 % → 2,4 %, calibration ×4 (§ 5 bis). Progression **en %** pendant les époques et l'auto-test, auto-test **par échantillon** (≈ 12× plus rapide sur un gros cerveau). Nouveaux réglages par défaut **économes** : 100 000 neurones, 30 M synapses, lecture 12 000, budget 8 Go. |
 | **v4.5** | Chaque question était traitée seule : « elle », « sa capitale », « et de l'Espagne ? » ou « comment je m'appelle ? » n'avaient aucun sens pour lui | **Mémoire de discours** (`src/discours.rs`) : repère les groupes nominaux (noms propres, noms, **genre et nombre**, **adjectifs** rattachés au bon nom) grâce à un lexique de 32 000 formes (lexèmes Wikidata) ; mémoire de travail à **saillance qui fuit** (comme un neurone LIF) ; **résolution** des pronoms sujets et compléments (il, elle, l'), de l'inversion (« est-elle sortie »), des possessifs (« sa capitale »), de « ça » et des **questions elliptiques** (« Et de l'Espagne ? ») ; **modèle de l'interlocuteur** (prénom, ville, âge, ce qu'il possède et ses couleurs, ses préférences, le nom de son chien…), gardé dans la sauvegarde. Commandes `/contexte`, `/oublie` ; `/pourquoi` explique aussi la résolution. Dialogues de test dans le banc d'essai. **Auto-test du sommeil exact et rapide** : il lit le cache des états du tissu au lieu de re-simuler le tissu (quelques minutes au lieu d'heures, sur tous les souvenirs). |
+| **v5** | Aucun sens des mots (« fabrique » ≠ « produit »), aucune déduction (« le pays du constructeur de la Clio »), pas de oui/non ni de négation ; naissance gourmande | **Sémantique** (`src/semantique.rs`) : **vecteurs de sens** appris en une passe par indexation aléatoire (vecteurs creux ±1, sans rétropropagation) + morphologie + synonymes ; **rappel par le sens** dans l'espace de travail ; **graphe de 9 900 faits** (sujet → relation → objet) extrait des données, **raisonnement en chaîne**, **vérification oui/non** et **négation** ; nouveau module « raisonnement » dans la conscience. **Naissance optimisée** : cache des états **compact** (4 octets au lieu de 8 : −50 % de RAM pour le cache), rejeu échantillonné des souvenirs déjà consolidés, **arrêt anticipé** des époques. **Mesures en Python** (`outils/mesures.py`) : courbes d'apprentissage, compréhension, raisonnement, coûts (§ 5 ter). |
+
+### Nouveau en v5 : comprendre le sens et raisonner
+
+```
+toi > Quelle marque produit la Renault Clio ?           (« marque », « produit » : jamais vus dans cette question)
+      → le sens de la question rappelle « Quel constructeur fabrique la Renault Clio ? »
+toi > De quel pays vient le constructeur de la Fiat Barchetta ?
+snn > 🧩 Italie : la Fiat Barchetta est fabriquée par Fiat, et Fiat vient d'Italie.   [j'ai déduit de mes faits (2 étapes)]
+toi > Est-ce que Paris n'est pas la capitale de l'Italie ?
+snn > 🧩 Oui, Paris n'est pas la capitale de l'Italie : La capitale de l'Italie est Rome.
+toi > /proches voiture
+🧭 Mots proches de « voiture » par le sens : automobile, véhicule, auto, bagnole, …
+```
+
+**1. Vecteurs de sens (sémantique distributionnelle).** Un mot se définit par ses voisins. Chaque mot reçoit
+un *index* fixe : 8 composantes ±1 parmi 512, un vecteur creux qui ressemble à un motif d'impulsions. Son
+**vecteur de sens** est la somme des index des mots qui l'entourent dans les souvenirs et les romans lus
+(fenêtre ±3, mots fréquents atténués) : c'est l'**indexation aléatoire** (Kanerva, Sahlgren). On y ajoute la
+morphologie (« fondé » ≈ « fondateur ») et des synonymes (`donnees/synonymes.tsv`). Il n'y a ni rétropropagation
+ni GPU : une seule passe de quelques secondes, refaite à chaque démarrage. Le sens d'une phrase est la somme
+des sens de ses mots, pondérée par leur rareté :
+
+$$\vec{m} = \mathrm{norm}\Big(\sum_{u \in \text{voisins}(m)} \frac{\vec{i}_u}{d \cdot \ln(2 + f_u)}\Big), \qquad \vec{q} = \mathrm{norm}\Big(\sum_{m \in q} \mathrm{idf}(m)\,\vec{m}\Big)$$
+
+L'espace de travail reçoit alors une nouvelle piste, le **rappel par le sens** : le souvenir dont la question
+est la plus proche en cosinus, même sans mot en commun. La métacognition apprend, pendant le sommeil, quand s'y
+fier. Elle s'auto-évalue aussi avec des questions où un mot est remplacé par un synonyme.
+
+**2. Graphe de faits et raisonnement.** `outils/graphe.py` extrait **9 900 triplets** *sujet → relation → objet*
+des fiches d'**entraînement** (constructeurs, pays, capitales, préfectures, régions, films, œuvres, langages…).
+La question est analysée en une **entité** (le plus long nom connu) et une **chaîne de relations** (par des mots
+déclencheurs : « pays », « vient », « constructeur », « fabrique », « capitale »…), appliquée de l'intérieur vers
+l'extérieur :
+
+$$\text{« le pays du constructeur de la Clio »} \;=\; \text{pays}\big(\text{constructeur}(\text{Clio})\big)$$
+
+Le **raisonnement** devient le 5e module de l'espace de travail ; sa réponse donne les étapes de la déduction.
+**Vérification** : « Est-ce que Y est la capitale de X ? » donne oui ou non, avec la preuve. **Négation** :
+« … n'est pas … » inverse la conclusion.
+
+Limites honnêtes : le graphe ne contient que les faits **appris**, avec des relations simples. La compréhension
+d'un texte libre (construire le graphe d'un roman) et une logique plus riche (« si… alors », quantificateurs)
+restent à faire. Les vecteurs de sens rapprochent des mots employés de la même façon, ce qui inclut parfois des
+contraires (« chaud » / « froid »). `--sans-semantique` désactive la brique.
+
+### Optimisations de la naissance (v5)
+
+Pendant les cycles de sommeil, **les neurones et les synapses du tissu ne sont pas re-simulés** : leurs états
+sont calculés une seule fois par souvenir (étape « états du tissu »), puis seul le cortex apprend. Les gains
+portent donc sur ce cache et sur le sommeil :
+
+| Optimisation | Effet |
+|---|---|
+| **Cache compact** : indice sur 17 bits + valeur en bfloat16 sur 15 bits, soit 4 octets au lieu de 8 | −50 % de RAM pour le cache (≈ 1,6 → 0,8 Go avec les données complètes), sommeil plus rapide car il y a moins de mémoire à parcourir |
+| **Rejeu échantillonné** : après le 1er cycle, un souvenir déjà consolidé n'est rejoué qu'environ 1 fois sur 3 | cycles suivants environ 2 fois plus courts ; l'auto-test vérifie qu'il n'y a pas d'oubli |
+| **Arrêt anticipé des époques** dès que la surprise baisse de moins de 3 % d'une époque à l'autre | évite des époques inutiles |
+| **Auto-test exact par le cache** (depuis la v4.5) | quelques minutes au lieu de plusieurs heures sur un gros cerveau |
+
+Tout reste en Rust standard, sans dépendance : même code sur **Mac (ARM, puces Apple M)** et **PC (x86, Intel/AMD)**,
+Windows ou Linux. La sémantique ajoute environ 100 à 150 Mo de RAM avec les données complètes.
 
 ### Nouveau en v4.5 : mémoire de la conversation
 
@@ -129,7 +190,7 @@ les antécédents dans une phrase longue) ne sont pas encore traitées. `--sans-
 
 ```bash
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh   # une seule fois
-cd snn-cerveau-v4.5
+cd snn-cerveau-v5
 cargo run --release              # 1er lancement : naissance + entraînement, puis discussion
 ```
 
@@ -170,6 +231,7 @@ snn > Je m'appelle Leffy.
 | `--reflexion K` | cycles de réflexion maximum | 3 |
 | `--auto-eval N` | questions d'auto-évaluation par sommeil | 300 |
 | `--sans-discours` | désactive la mémoire de conversation (v4.5) | — |
+| `--sans-semantique` | désactive les vecteurs de sens et le raisonnement (v5) | — |
 | `--epoques N` | époques de sommeil à la naissance | 8 |
 | `--threads N` | cœurs utilisés | tous |
 | `--eval` | restitution de tous les souvenirs | — |
@@ -303,6 +365,10 @@ python3 outils/dictionnaire.py           # 35-dictionnaire (mots fréquents des 
 python3 outils/dictionnaire_etendu.py    # cache : définitions, synonymes, traductions
 python3 outils/textes.py                 # textes du domaine public
 python3 outils/construire_dataset.py     # assemblage, dédoublonnage, reformulations → 2 Mo par fichier
+python3 outils/lexique.py                # lexique grammatical (v4.5)
+python3 outils/synonymes.py              # paires de synonymes (v5)
+python3 outils/graphe.py                 # graphe de faits + tests sémantiques (v5)
+python3 outils/dialogues.py              # dialogues de test (v4.5)
 ```
 
 `construire_dataset.py --taille-mo 0.5` produit des fichiers plus petits (naissance plus rapide) ;
@@ -464,6 +530,77 @@ Ses exercices ne contenaient pas assez de ces pièges : c'est un problème de **
 auto-évaluations**. La solution retenue reprend la distinction **familiarité / souvenir précis** des
 neurosciences : un souvenir seulement familier qui gagne la compétition est proposé comme hypothèse,
 pas affirmé.
+
+## 5 ter. Mesures de la v5 : apprentissage, compréhension, raisonnement, coûts
+
+### v4.5 → v5, à réglages strictement identiques
+
+Même graine, même tissu (`--neurones 30000 --synapses 500 --lecture 8000`), mêmes 2 393 fiches (300 par fichier),
+banc d'essai `--bench-rapide --bench-max 600`, machine de test à 2 cœurs :
+
+| Mesure | v4.5 | v5 | |
+|---|---|---|---|
+| Mémorisation | 99,8 % | 99,8 % | = |
+| **Généralisation** (questions jamais vues) | 55,3 % | **71,5 %** | ✅ +16 points |
+| Précision quand il répond | 98,5 % | 98,4 % | = |
+| Affirmations fausses sur l'inconnu | 2,4 % | 2,4 % | = |
+| Calibration (ECE, plus bas = mieux) | 0,023 | **0,017** | ✅ |
+| **Déduction en 2 étapes** | 5,9 % | **88,2 %** | ✅ |
+| **Vérification oui / non** | 0 % | **96,7 %** | ✅ |
+| **Négation** | 0 % | **100 %** | ✅ |
+| Synonymes (question connue, un mot changé) | 95 % | **100 %** | ✅ |
+| Conversation (dialogues sur plusieurs tours) | 100 % | 100 % | = |
+| **Naissance complète** | 1 223 s | **728 s** | ✅ −40 % |
+|   dont cycle 1 / cycle 2 de sommeil | 217 s / 167 s | 204 s / **60 s** | ✅ |
+|   dont auto-évaluation de la conscience | 401 s | **231 s** | ✅ |
+| Consolidés après le sommeil | 2 098 / 2 100 | 2 088 / 2 100 | ⚠️ −10 (restent connus par l'hippocampe) |
+| Temps de réponse moyen (1 cœur) | 154 ms | 217 ms | ⚠️ +41 % (pistes en plus à vérifier) |
+
+Lecture honnête :
+- Le gros gain vient du **raisonnement** (déduction, oui/non, négation : impossibles avant) et de la
+  **généralisation** (+16 points, en partie grâce au rappel par le sens, en partie grâce à une auto-évaluation
+  plus variée).
+- Les réponses trouvées **seulement par le sens** sont proposées comme hypothèses (« je ne suis pas sûr, mais… »)
+  sauf si un autre module les confirme. Sans cette règle, les affirmations fausses montaient à 9,6 % : le sens
+  rapproche aussi des questions sur le même sujet mais d'une autre relation.
+- Le rejeu échantillonné laisse 10 souvenirs sur 2 100 moins bien consolidés dans le cortex (ils restent
+  restitués par l'hippocampe).
+- Le temps de réponse augmente sur cette petite machine. Sur un CPU récent avec les réglages par défaut, il
+  devrait rester sous 155 ms ; sinon, `--reflexion 2`.
+- Les tests de déduction, de vérification et de négation sont générés à partir de modèles de phrases :
+  `--test-semantique` donne 100 % sur ces modèles (sans cerveau, 194 tests). Une formulation plus libre
+  marche souvent (« Le constructeur de la Fiat Barchetta, il vient de quel pays ? ») mais pas toujours
+  (« La capitale de l'Italie, c'est bien Rome ? » donne le fait, pas « oui »).
+
+### Courbes d'apprentissage (`outils/mesures.py`)
+
+Le script fait naître des cerveaux sur 525, 1 050 et 2 100 souvenirs, lance le banc d'essai sur chacun et trace
+les courbes (Python + matplotlib) :
+
+```bash
+python3 outils/mesures.py --tailles 75,150,300 --options "--neurones 30000 --synapses 500 --lecture 8000"
+```
+
+| Souvenirs | Mémorisation | Généralisation (sans → avec sémantique) | Synonymes (sans → avec) | Raisonnement (sans → avec) | Conversation | Affirmations fausses | Naissance | RAM max | Réponse | Énergie / réponse |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 525 | 100.0 % | 62.3 % → 71.2 % | 67.5 % → 72.5 % | 0.0 % → 100.0 % | 100.0 % | 0.0 % | 291 s | 398 Mo | 196 ms | 84.0 µJ (118× moins qu'un réseau dense) |
+| 1050 | 100.0 % | 66.5 % → 71.5 % | 82.5 % → 82.5 % | 0.0 % → 96.9 % | 100.0 % | 0.3 % | 402 s | 500 Mo | 201 ms | 101.0 µJ (109× moins qu'un réseau dense) |
+| 2100 | 100.0 % | 67.8 % → 70.8 % | 95.0 % → 100.0 % | 1.3 % → 96.1 % | 100.0 % | 2.4 % | 624 s | 673 Mo | 207 ms | 132.2 µJ (101× moins qu'un réseau dense) |
+
+![Courbe d'apprentissage](docs/mesures_v5/courbe_apprentissage.png)
+
+![Compréhension et raisonnement, avec et sans sémantique](docs/mesures_v5/semantique.png)
+
+![Sommeil : surprise par époque et consolidation par cycle](docs/mesures_v5/sommeil.png)
+
+![Coûts : naissance, mémoire, temps de réponse, énergie](docs/mesures_v5/couts.png)
+
+Ce que montrent les courbes : la mémorisation et la conversation restent à 100 %, la compréhension des
+synonymes **progresse avec la quantité de savoir** (72 → 100 %, car les vecteurs de sens s'affinent), le
+raisonnement reste au-dessus de 96 %, les affirmations fausses restent sous 2,5 %. Pendant le sommeil, la
+surprise du cortex est divisée par 20 en 8 époques. Côté coûts, la naissance, la mémoire et l'énergie
+augmentent **moins vite** que le savoir : énergie théorique d'environ 100 µJ par réponse, environ 100 fois
+moins qu'un réseau dense équivalent.
 
 ## 6. Architecture
 
